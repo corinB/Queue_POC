@@ -1,0 +1,896 @@
+<!doctype html>
+<html lang="ko" data-stage="all" data-example="false">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>티켓 예매 도메인 지도 · Ticketing POC</title>
+<style>
+:root {
+  color-scheme: light;
+  --ink:#172c3c; --body:#394e5d; --muted:#526977; --line:#d4dfe4;
+  --paper:#fff; --wash:#f3f6f7; --teal:#006d65; --navy:#16394c;
+  font: 15px/1.55 Inter,"Segoe UI","Malgun Gothic",sans-serif;
+}
+* { box-sizing:border-box }
+html { scrollbar-gutter:stable }
+body { margin:0; color:var(--ink); background:var(--wash); word-break:keep-all }
+button,summary { font:inherit; color:inherit }
+button { cursor:pointer }
+button:focus-visible,summary:focus-visible,a:focus-visible { outline:3px solid #007b89; outline-offset:3px }
+button:disabled { opacity:.42; cursor:default }
+.icons { position:absolute; width:0; height:0; overflow:hidden }
+.icon { width:19px; height:19px; fill:none; stroke:currentColor; stroke-width:1.65; stroke-linecap:round; stroke-linejoin:round; flex:none }
+.sr-only { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0 }
+.mast { background:var(--paper); border-bottom:1px solid var(--line) }
+.mast-inner,main { width:min(100%,1960px); margin:auto }
+.mast-inner { padding:23px clamp(16px,2.4vw,42px); display:flex; align-items:center; gap:15px }
+.brand-mark { width:49px; height:49px; border-radius:13px; background:var(--navy); color:#b9f3de; display:grid; place-items:center; flex:none }
+.brand-mark .icon { width:31px; height:31px; transform:rotate(-13deg); stroke-width:1.5 }
+h1,h2,h3,p { margin:0 }
+h1 { font-size:clamp(21px,2.25vw,35px); line-height:1.2; letter-spacing:-.055em; font-weight:750 }
+.mast-copy p { color:var(--muted); margin-top:4px; font-size:13px; letter-spacing:-.02em }
+.example-button { margin-left:auto; padding:10px 15px; display:flex; align-items:center; gap:9px; border:1px solid #9abcb5; background:#f2faf7; color:#075d55; border-radius:9px; font-weight:700; font-size:14px; white-space:nowrap }
+.example-button:hover { background:#e2f3ed }
+.example-button[aria-pressed=true] { color:white; background:#126453; border-color:#126453 }
+main { padding:20px clamp(12px,2.4vw,42px) 14px }
+.workspace { display:grid; grid-template-columns:minmax(0,1fr) clamp(245px,19.5vw,326px); gap:16px; align-items:stretch }
+.board,.inspector { min-width:0; background:var(--paper); border:1px solid var(--line); border-radius:14px; box-shadow:0 3px 12px #1e394a08 }
+.board { overflow:hidden; display:flex; flex-direction:column; align-self:start }
+.board-toolbar { display:flex; gap:12px; flex-wrap:wrap; align-items:center; justify-content:space-between; min-height:62px; padding:10px 14px; border-bottom:1px solid var(--line) }
+.stage-selector { background:#eef2f4; border:1px solid #e2e9ec; border-radius:9px; padding:3px; display:inline-flex; align-items:stretch; gap:2px }
+.stage-selector button { background:transparent; border:0; border-radius:6px; padding:7px 12px; font-weight:650; font-size:13px; line-height:1.45; white-space:nowrap; color:#465e6d }
+.stage-selector button[aria-pressed=true] { background:var(--navy); color:white; box-shadow:0 1px 3px #0a253b26 }
+.stage-selector button:hover:not([aria-pressed=true]) { background:#e1e8eb }
+.camera-controls { display:flex; align-items:center; gap:3px }
+.camera-controls button,.icon-button { border:0; background:transparent; border-radius:6px; height:32px; display:inline-flex; align-items:center; justify-content:center; gap:5px; padding:0 7px; color:#385365 }
+.camera-controls button:hover,.icon-button:hover { background:#eef3f5 }
+.camera-controls .icon { width:17px; height:17px }
+#zoom-value { font:600 12px/1.2 "Segoe UI",sans-serif; text-align:center; width:40px; color:var(--muted); font-variant-numeric:tabular-nums }
+#fit { font-size:12px; font-weight:650; margin-left:4px; border-left:1px solid var(--line); border-radius:0; padding-left:10px }
+.map-surface { position:relative; background-color:#f7f9fa; background-image:radial-gradient(#bacad07a .8px,transparent .9px); background-size:16px 16px; overflow:hidden; isolation:isolate; flex:none; height:clamp(400px,calc(100dvh - 280px),840px) }
+#domain-map { width:100%; height:100%; max-width:none!important; display:block; position:absolute; inset:0; touch-action:none; user-select:none; cursor:grab }
+#domain-map:focus-visible { outline:2px solid #007b89; outline-offset:-3px }
+#domain-map [data-node] { cursor:pointer }
+#domain-map [data-node]:focus-visible { outline:none; filter:drop-shadow(0 0 3px #047783) }
+#domain-map [data-node][data-selected=true] { filter:drop-shadow(0 1px 3px #076c7c77) }
+#domain-map [data-node][data-selected=true] :is(rect.node-body,rect.label-container,rect.node-face,path.node-body) { stroke:#007486!important; stroke-width:3px!important }
+#domain-map [data-example-only] { display:none }
+html[data-example=true] #domain-map [data-example-only] { display:inline }
+#domain-map[data-dragging=true],#domain-map[data-dragging=true] [data-node] { cursor:grabbing }
+.board-foot { min-height:42px; display:flex; align-items:center; flex-wrap:wrap; justify-content:space-between; gap:4px 12px; padding:9px 16px; color:var(--muted); font-size:12px; border-top:1px solid var(--line) }
+.stage-caption { display:flex; align-items:center; gap:8px; color:#2e4c5d; font-weight:650 }
+.stage-caption:before { content:""; width:7px; height:7px; background:var(--teal); border-radius:50% }
+.inspector { overflow:hidden; align-self:start }
+.inspect-head { display:flex; align-items:center; gap:8px; padding:15px 18px; border-bottom:1px solid var(--line); color:#425d6d; font-size:13px; font-weight:700; min-height:61px }
+.inspect-head .icon { width:17px; height:17px }
+#clear-selection { margin-left:auto; width:29px; height:29px }
+[hidden] { display:none!important }
+.inspect-body { padding:20px 18px }
+.inspect-body h2 { font-size:22px; line-height:1.32; letter-spacing:-.045em; overflow-wrap:anywhere }
+.inspect-body h3 { font-size:13px; font-weight:750; margin:0 0 9px }
+.inspect-body p,.inspect-body li { line-height:1.68; color:var(--body); font-size:13px }
+.inspect-body .intro { margin-top:8px }
+.inspect-body .term { font-size:12px; letter-spacing:.01em; color:var(--teal); font-weight:700; margin-bottom:4px }
+.panel-section { border-top:1px solid var(--line); margin-top:19px; padding-top:15px }
+.context-list,.rule-list { list-style:none; padding:0; margin:0 }
+.context-list li { display:flex; gap:9px; align-items:flex-start; margin:7px 0; font:600 13px/1.45 "Segoe UI",sans-serif }
+.rule-list li { position:relative; padding-left:13px; margin:7px 0 }
+.rule-list li::before { content:""; position:absolute; top:.71em; left:1px; width:4px; height:4px; border-radius:50%; background:#73949c }
+.owner-line { margin-top:4px; font-weight:650; color:var(--navy)!important }
+.example-section { padding:16px 18px; border-top:1px solid #b7d9ce; background:#f0f9f5 }
+.example-section h3 { font-size:15px; color:#13584b; display:flex; align-items:center; gap:7px }
+.example-section p { font-size:13px; line-height:1.6; margin-top:8px; color:#38584d }
+.example-counts { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:11px }
+.example-counts div { padding:8px 10px; background:#fff; border:1px solid #cae2d8; border-radius:7px }
+.example-counts span { display:block; font-size:11px; color:#48675b }
+.example-counts strong { display:block; font-size:22px; letter-spacing:-.06em; line-height:1.25; color:#155e4d }
+.text-map { margin-top:15px; background:#fff; border:1px solid var(--line); border-radius:10px }
+.text-map summary { cursor:pointer; padding:11px 16px; color:#3f5966; font-weight:650; font-size:13px }
+.text-map[open] summary { border-bottom:1px solid var(--line) }
+.fallback-body { padding:14px 18px 18px; color:var(--body); font-size:13px }
+.fallback-body ol { margin:0; padding-left:1.4em }
+.fallback-body li+li { margin-top:4px }
+.fallback-body table { margin-top:12px; text-align:left; border-collapse:collapse; width:100% }
+.fallback-body th,.fallback-body td { border-bottom:1px solid var(--line); padding:6px 8px; vertical-align:top }
+@media (max-width:1100px) { .workspace { grid-template-columns:minmax(0,1fr) 233px; gap:12px } .board-toolbar { gap:6px; padding:9px 10px } .inspect-body,.example-section { padding:15px } }
+@media (max-width:850px) { .workspace { grid-template-columns:minmax(0,1fr) } .map-surface { min-height:365px; height:clamp(365px,61dvh,680px); flex:none } .inspector { width:100% } .inspect-head { min-height:43px; padding:9px 15px } .mast-inner { padding-block:17px } .board-toolbar { min-height:55px } .inspector .panel-section { margin-top:12px; padding-top:12px } }
+@media (max-width:560px) { .mast-inner { flex-wrap:wrap; gap:9px 11px; padding:13px 12px } .brand-mark { width:36px; height:36px; border-radius:9px } .brand-mark .icon { width:24px; height:24px } .mast-copy p { display:none } .example-button { padding:7px 9px; gap:4px; font-size:12px } .example-button .icon { width:15px; height:15px } h1 { font-size:19px } main { padding:10px 8px } .board-toolbar { padding:7px 8px; gap:5px } .stage-selector button { padding:6px 7px; font-size:12px } .camera-controls { gap:0 } .camera-controls button { padding:0 4px } #fit { margin-left:1px; padding-left:5px } #fit span { display:none } #zoom-value { width:35px } .map-surface { min-height:325px; height:47dvh } .board-foot { font-size:11px; padding:7px 10px; min-height:34px } .board-foot .hint { display:none } .text-map summary { padding:10px 12px } }
+@media (prefers-reduced-motion:no-preference) { button { transition:background .12s,color .12s } }
+.domain-index { display:flex; flex-wrap:wrap; gap:6px 8px; align-items:center; padding:9px 14px; border-bottom:1px solid var(--line) }
+.domain-index-label { font-size:12px; font-weight:700; color:var(--muted); margin-right:2px }
+/* Reserve the same toolbar space so a stage switch cannot move the diagram on narrow screens. */
+#domain-index button[hidden] { display:inline-flex!important; visibility:hidden; pointer-events:none }
+.domain-link { display:inline-flex; align-items:center; gap:6px; padding:3px 8px; border:1px solid #cedce0; border-radius:6px; background:white; font:600 12px/1.6 "Segoe UI","Malgun Gothic",sans-serif; color:var(--ink) }
+.domain-link:before { content:""; width:7px; height:7px; flex:none; background:var(--ctx,#287e70); border-radius:2px }
+.domain-link:hover { background:#eef5f4; border-color:#88a8a6 }
+[data-domain="Booking"], [data-open-domain="Booking"] { --ctx:#695f95 }
+[data-domain="Waiting Room"], [data-open-domain="Waiting Room"] { --ctx:#3c708e }
+[data-domain="Payments"], [data-open-domain="Payments"] { --ctx:#946235 }
+.stage-tag { font-size:10px; color:#526674; padding:0 3px; background:#f0f3f5; border-radius:3px }
+.owner-link { margin:4px 4px 0 0 }
+#domain-map .map-boundary .boundary-title { pointer-events:all; cursor:pointer; text-decoration:underline; text-decoration-style:dotted; text-underline-offset:3px }
+#domain-map .map-boundary .boundary-shape { pointer-events:visiblePainted; cursor:pointer }
+#domain-map .map-boundary:focus-visible { outline:none }
+#domain-map .map-boundary:focus-visible .boundary-shape { stroke-width:3; stroke-dasharray:none }
+.domain-dialog { width:min(920px,calc(100vw - 32px)); max-width:none; max-height:min(87dvh,880px); padding:0; border:1px solid #c4d3d8; border-radius:16px; color:var(--ink); box-shadow:0 20px 80px #102c3d38; background:white; overflow:auto }
+.domain-dialog::backdrop { background:rgba(17,36,48,.48) }
+body:has(.domain-dialog[open]) { overflow:hidden }
+.dialog-head { display:flex; align-items:flex-start; gap:15px; justify-content:space-between; padding:18px 22px 14px; border-bottom:1px solid var(--line); background:#f8fbfa }
+.dialog-head h2 { font-size:clamp(24px,3vw,32px); letter-spacing:-.045em; line-height:1.2 }
+.dialog-head p { font-size:13px; margin-top:5px; color:var(--body) }
+.dialog-head .icon-button { border:1px solid var(--line); background:white; width:33px; height:33px; flex:none }
+.dialog-view { padding:8px 22px; min-height:44px; display:flex; flex-wrap:wrap; align-items:center; gap:6px 10px; border-bottom:1px solid var(--line); font-size:12px; color:var(--muted) }
+.dialog-view b { color:var(--body) }
+.dialog-view button { font-size:12px; font-weight:650; border:1px solid var(--line); border-radius:5px; background:white; padding:3px 8px }
+.dialog-view button[aria-pressed=true] { color:white; background:var(--navy); border-color:var(--navy) }
+.domain-columns { display:grid; grid-template-columns:220px minmax(0,1fr) }
+.subdomain-nav { background:#f5f8f8; padding:17px 12px 20px; border-right:1px solid var(--line) }
+.subdomain-nav h3 { color:var(--muted); font-size:12px; padding:0 8px 7px }
+.subdomain-nav button { display:block; width:100%; text-align:left; border:1px solid transparent; border-radius:8px; background:transparent; margin:3px 0; padding:8px; color:var(--body); font-weight:650; font-size:13px }
+.subdomain-nav button[aria-pressed=true] { background:white; border-color:#8db6ac; color:#0b6055 }
+.subdomain-nav button:hover:not([aria-pressed=true]) { background:#e8efef }
+.subdomain-nav button small { font:500 11px/1.4 "Segoe UI",sans-serif; display:block; color:#59717a; margin-top:2px }
+.subdomain-detail { min-width:0; padding:18px 22px 23px }
+.subdomain-detail h3 { font-size:21px; letter-spacing:-.04em; line-height:1.3 }
+.subdomain-detail .sd-en { color:var(--teal); margin-top:3px; font:650 12px/1.4 "Segoe UI",sans-serif }
+.subdomain-detail .sd-purpose { color:var(--body); margin:8px 0; font-size:14px; line-height:1.65 }
+.move-note { color:#33617c; font-weight:650; font-size:12px; border-left:3px solid #5d92a8; padding-left:8px; margin:8px 0 }
+.subdomain-detail h4 { font-size:13px; margin:17px 0 8px }
+.vo-detail { border:1px solid var(--line); border-radius:8px; margin:7px 0; overflow:hidden }
+.vo-detail summary { cursor:pointer; padding:9px 12px; font-size:14px; font-weight:700; color:var(--navy); overflow-wrap:anywhere }
+.vo-detail summary span { color:var(--muted); font-size:12px; font-weight:550; margin-left:8px }
+.vo-detail[open] summary { background:#f1f6f5 }
+.vo-detail .vo-copy { padding:10px 12px; font-size:13px; color:var(--body) }
+.vo-copy ul { list-style:none; margin:8px 0 0; padding:0 }
+.vo-copy li { display:grid; grid-template-columns:max-content 1fr; align-items:baseline; gap:7px; margin-top:6px; line-height:1.6 }
+.rule-status { display:inline-block; border-radius:4px; padding:1px 5px; background:#e7f2ed; color:#225d4b; font-size:10px; font-weight:700; white-space:nowrap }
+[data-status="draft"]>.rule-status { background:#fff0d9; color:#785019 }
+.dialog-foot { border-top:1px solid var(--line); color:var(--muted); padding:9px 22px; font-size:12px; background:#fbfcfc }
+.map-modes { display:flex; align-items:stretch; gap:8px; padding:0 14px; border-bottom:1px solid var(--line); background:#fbfcfc }
+#hierarchy-layer { font-family:"Segoe UI","Malgun Gothic",sans-serif }
+#hierarchy-layer .hier-edges, #hierarchy-layer .hier-notes { pointer-events:none }
+#hierarchy-layer .hier-link { stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round }
+#hierarchy-layer .hier-line-label { font-size:13px; font-weight:700; paint-order:stroke; stroke:#f7f9fa; stroke-width:4px; stroke-linejoin:round }
+#hierarchy-layer .hier-button { cursor:pointer; outline:none }
+#hierarchy-layer .hier-button:hover .hier-hit, #hierarchy-layer .hier-button:focus-visible .hier-hit { stroke:#03767e; stroke-width:2.7 }
+#hierarchy-layer .hier-button:focus-visible .hier-hit { stroke-dasharray:5 2 }
+#hierarchy-layer .hier-domain-en { font-size:19px; font-weight:700; letter-spacing:-.35px }
+#hierarchy-layer .hier-domain-ko { font-size:14px; fill:#3d5664 }
+#hierarchy-layer .hier-sub-ko { font-size:16px; font-weight:700; fill:#183648; letter-spacing:-.35px }
+#hierarchy-layer .hier-sub-en { font-size:12px; font-weight:600; fill:#506574 }
+#hierarchy-layer .hier-vo-key { font-size:11px; font-weight:750 }
+#hierarchy-layer .hier-vo-name { font-size:12px; font-weight:550; fill:#384f5c }
+#domain-map[data-dragging="true"] #hierarchy-layer .hier-button { cursor:grabbing }
+html[data-example="true"] #hierarchy-layer :is([data-subdomain-key="ticket-inventory-management"],[data-subdomain-key="booking-ticket-hold"],[data-subdomain-key="admission-control"]) .hier-hit { stroke:#087969; stroke-width:2.4 }
+.map-modes button { border:0; border-bottom:3px solid transparent; background:transparent; padding:10px 6px 7px; font-size:14px; font-weight:650; color:var(--muted) }
+.map-modes button[aria-pressed=true] { color:#045f57; border-color:#187e71 }
+#hierarchy-layer { display:none }
+html[data-map-mode="subdomains"] #hierarchy-layer { display:inline }
+html[data-map-mode="subdomains"] #concept-layer { display:none }
+.hold-ledger { width:100%; border-collapse:collapse; font-size:12px; line-height:1.5; margin:7px 0 }
+.hold-ledger th,.hold-ledger td { padding:5px 6px; border-bottom:1px solid var(--line); text-align:left; overflow-wrap:anywhere }
+.hold-ledger thead { color:#285046; background:#eef6f2 }
+.inventory-note { color:var(--muted); font-size:12px; margin-top:6px }
+.hold-flow .note-design { margin-top:10px; font-size:12px; color:var(--body); background:#fbf5e9; padding:6px 9px; border-radius:5px }
+#hierarchy-text { overflow-x:auto }
+@media(max-width:650px) {
+ .domain-index { padding:7px 9px; gap:4px 5px } .domain-link { font-size:11px; padding:2px 5px }
+ .domain-dialog { width:calc(100vw - 16px); max-height:92dvh; border-radius:12px }
+ .dialog-head,.subdomain-detail { padding:12px 14px } .dialog-view,.dialog-foot { padding:8px 14px }
+ .domain-columns { display:block } .subdomain-nav { border-right:0; border-bottom:1px solid var(--line); padding:7px 12px }
+ .subdomain-nav h3 { padding:0 3px; margin-bottom:2px } .subdomain-nav button { display:inline-block; width:auto; margin:2px 3px 2px 0; padding:4px 6px; font-size:12px }
+ .subdomain-nav button small { display:none } .vo-copy li { gap:5px }
+}
+</style>
+</head>
+<body>
+<svg class="icons" aria-hidden="true" xmlns="http://www.w3.org/2000/svg"><defs>
+<symbol id="i-ticket" viewBox="0 0 24 24"><path d="M3 6h18v4a2 2 0 0 0 0 4v4H3v-4a2 2 0 0 0 0-4z"/><path d="M15 6v2m0 3v2m0 3v2"/></symbol>
+<symbol id="i-fit" viewBox="0 0 24 24"><path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5"/></symbol>
+<symbol id="i-plus" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></symbol>
+<symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+<symbol id="i-detail" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16m4-11h4m-4 4h4"/></symbol>
+<symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+</defs></svg>
+<header class="mast"><div class="mast-inner">
+  <div class="brand-mark" aria-hidden="true"><svg class="icon"><use href="#i-ticket"/></svg></div>
+  <div class="mast-copy"><h1>티켓 예매 도메인 지도</h1><p>상영 회차의 예매 오픈부터 결제 승인까지, 개념 간 관계와 단계별 책임을 살펴보세요.</p></div>
+  <button id="example-toggle" class="example-button" type="button" aria-pressed="false" aria-controls="example-section"><svg aria-hidden="true" class="icon"><use href="#i-ticket"/></svg>3장 신청 예시</button>
+</div></header>
+<main>
+ <div class="workspace">
+  <section class="board" aria-label="도메인 지도">
+   <div class="map-modes" role="group" aria-label="지도 종류">
+    <button type="button" data-map-mode="concepts" aria-pressed="true">개념 관계도</button>
+    <button type="button" data-map-mode="subdomains" aria-pressed="false">하위 도메인 지도</button>
+   </div>
+   <div class="board-toolbar">
+    <div class="stage-selector" role="group" aria-label="컨텍스트 경계 보기">
+     <button type="button" data-view="all" aria-pressed="true">전체 모델</button>
+     <button type="button" data-view="early" aria-pressed="false">1·2단계</button>
+     <button type="button" data-view="late" aria-pressed="false">3단계</button>
+    </div>
+    <div class="camera-controls" role="group" aria-label="지도 배율과 위치">
+     <button type="button" id="zoom-out" title="축소 (－)" aria-label="축소"><svg class="icon" aria-hidden="true"><use href="#i-minus"/></svg></button>
+     <output id="zoom-value" aria-label="전체 맞춤 기준 배율">100%</output>
+     <button type="button" id="zoom-in" title="확대 (＋)" aria-label="확대"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></button>
+     <button type="button" id="fit" aria-label="전체 맞춤" title="전체 맞춤 (0)"><svg class="icon" aria-hidden="true"><use href="#i-fit"/></svg><span>전체 맞춤</span></button>
+    </div>
+   </div>
+   <nav class="domain-index" id="domain-index" aria-label="도메인 상세 보기">
+    <span class="domain-index-label">도메인 상세</span>
+    <button type="button" class="domain-link" data-domain="Ticket Availability" aria-haspopup="dialog">Ticket Availability</button>
+    <button type="button" class="domain-link" data-domain="Booking" aria-haspopup="dialog">Booking</button>
+    <button type="button" class="domain-link" data-domain="Payments" aria-haspopup="dialog">Payments</button>
+    <button type="button" class="domain-link" data-domain="Waiting Room" aria-haspopup="dialog">Waiting Room <small class="stage-tag">3단계</small></button>
+   </nav>
+   <div class="map-surface" id="map-surface">
+   <svg xmlns="http://www.w3.org/2000/svg" id="domain-map" class="domain-figure flowchart" viewBox="0 0 1114 524" role="group" aria-labelledby="map-svg-title map-svg-desc"><title id="map-svg-title">티켓 예매 도메인 관계도</title><desc id="map-svg-desc">회차에서 시작하여 대기 신청, 순번과 재고 및 정원 확인, 입장, 예매와 결제로 이어집니다. 각 개념을 선택하여 규칙을 확인할 수 있습니다.</desc><style>
+#domain-map { overflow:visible; font-family:"Malgun Gothic","Noto Sans KR",system-ui,sans-serif; }
+#domain-map .map-boundary { pointer-events:none }
+#domain-map [data-context-early], #domain-map [data-context-late] {display:none}
+html[data-stage="early"] #domain-map [data-context-early],
+html[data-stage="late"] #domain-map [data-context-late] {display:inline}
+#domain-map .boundary-shape {stroke-width:1.5;stroke-dasharray:6 4;fill-opacity:.40}
+#domain-map .boundary-title {font:700 13px "Segoe UI","Malgun Gothic",sans-serif;letter-spacing:.1px}
+#domain-map .map-edge {pointer-events:none}
+#domain-map .map-edge path {stroke:#81939f;stroke-width:1.65;fill:none;stroke-linecap:round;stroke-linejoin:round}
+#domain-map .edge-label {font-size:12px;font-weight:600;fill:#4b6170;paint-order:stroke;stroke:#f6f9fa;stroke-width:4;stroke-linejoin:round}
+#domain-map .concept-node {cursor:pointer;outline:none}
+#domain-map .node-surface {fill:#fff;stroke:#b8c9cf;stroke-width:1.35}
+#domain-map .node-title {font-size:16px;font-weight:700;fill:#142d3e;letter-spacing:-.5px}
+#domain-map .node-subtitle {font:500 12px "Segoe UI",sans-serif;fill:#526674}
+#domain-map .external .node-surface {fill:#f9fafb;stroke:#aebcc6;stroke-dasharray:4 3}
+#domain-map .external .node-title {font-size:15px;fill:#455867}
+#domain-map .external .node-subtitle {fill:#617380;font-size:11px}
+#domain-map .concept-node:hover .node-surface {stroke:#4b717e;stroke-width:2.4}
+#domain-map .concept-node[data-example-focus="true"] .node-surface {stroke:#087969;stroke-width:2.4}
+#domain-map .concept-node:focus-visible .node-surface,
+#domain-map .concept-node[aria-pressed="true"] .node-surface {stroke:#116c8a;stroke-width:3}
+#domain-map [data-example-only] {display:none;pointer-events:none}
+html[data-example="true"] #domain-map [data-example-only] {display:inline}
+#domain-map .example-badge {fill:#176962;stroke:#fff;stroke-width:1}
+#domain-map .example-badge-label {font-size:11px;font-weight:700;fill:white}
+</style><defs><marker id="map-arrow-end" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0.5 7 4 0 7.5 1.5 4Z" fill="#81939f" /></marker></defs><g id="concept-layer"><g data-context-early="" aria-hidden="true"><g class="map-boundary" data-context-name="Ticket Availability"><path d="M259 16 h755 q15 0 15 15 v107 q0 15 -15 15 h-755 q-15 0 -15 -15 v-107 q0 -15 15 -15 Z" class="boundary-shape" stroke="#287e70" fill="#e1f2ed" /><text x="259" y="40" class="boundary-title" text-anchor="start" fill="#287e70">Ticket Availability</text></g><g class="map-boundary" data-context-name="Payments"><path d="M524 391 h190 q15 0 15 15 v87 q0 15 -15 15 h-190 q-15 0 -15 -15 v-87 q0 -15 15 -15 Z" class="boundary-shape" stroke="#946235" fill="#f9ecdb" /><text x="524" y="416" class="boundary-title" text-anchor="start" fill="#946235">Payments</text></g><g class="map-boundary" data-context-name="Booking"><path d="M259 161 H1014 Q1029 161 1029 176 V493 Q1029 508 1014 508 H817 Q802 508 802 493 V390 Q802 378 790 378 H259 Q244 378 244 363 V176 Q244 161 259 161Z" class="boundary-shape" stroke="#5966a0" fill="#e9edfa" /><text x="259" y="186" class="boundary-title" text-anchor="start" fill="#5966a0">Booking</text></g></g><g data-context-late="" aria-hidden="true"><g class="map-boundary" data-context-name="Ticket Availability"><path d="M259 16 h755 q15 0 15 15 v107 q0 15 -15 15 h-755 q-15 0 -15 -15 v-107 q0 -15 15 -15 Z" class="boundary-shape" stroke="#287e70" fill="#e1f2ed" /><text x="259" y="40" class="boundary-title" text-anchor="start" fill="#287e70">Ticket Availability</text></g><g class="map-boundary" data-context-name="Payments"><path d="M524 391 h190 q15 0 15 15 v87 q0 15 -15 15 h-190 q-15 0 -15 -15 v-87 q0 -15 15 -15 Z" class="boundary-shape" stroke="#946235" fill="#f9ecdb" /><text x="524" y="416" class="boundary-title" text-anchor="start" fill="#946235">Payments</text></g><g class="map-boundary" data-context-name="Waiting Room"><path d="M259 161 h755 q15 0 15 15 v187 q0 15 -15 15 h-755 q-15 0 -15 -15 v-187 q0 -15 15 -15 Z" class="boundary-shape" stroke="#3c708e" fill="#e1f0f7" /><text x="259" y="186" class="boundary-title" text-anchor="start" fill="#3c708e">Waiting Room</text></g><g class="map-boundary" data-context-name="Booking"><path d="M817 391 h197 q15 0 15 15 v87 q0 15 -15 15 h-197 q-15 0 -15 -15 v-87 q0 -15 15 -15 Z" class="boundary-shape" stroke="#695f95" fill="#efedf8" /><text x="817" y="416" class="boundary-title" text-anchor="start" fill="#695f95">Booking</text></g></g><g class="map-edge" data-edge="publisher-screening"><path id="ticket-map-mermaid-L_publisher_screening_0" d="M171 98 H266" class="flowchart-link" marker-end="url(#map-arrow-end)" /><text x="219" y="88" class="edge-label" text-anchor="middle">Kafka 이벤트</text></g><g class="map-edge" data-edge="screening-entry"><path id="ticket-map-mermaid-L_screening_entry_0" d="M357 130 V214" class="flowchart-link" marker-end="url(#map-arrow-end)" /><text x="396" y="193" class="edge-label" text-anchor="middle">예매 오픈</text></g><g class="map-edge" data-edge="screening-stock"><path id="ticket-map-mermaid-L_screening_stock_0" d="M445 98 H529" class="flowchart-link" marker-end="url(#map-arrow-end)" /><text x="487" y="87" class="edge-label" text-anchor="middle">판매 수량 설정</text></g><g class="map-edge" data-edge="user-entry"><path id="ticket-map-mermaid-L_user_entry_0" d="M171 249 H266" class="flowchart-link" marker-end="url(#map-arrow-end)" /><text x="218" y="238" class="edge-label" text-anchor="middle">회차·수량 선택</text></g><g class="map-edge" data-edge="entry-admission"><path id="ticket-map-mermaid-L_entry_admission_0" d="M445 249 H825" class="flowchart-link" marker-end="url(#map-arrow-end)" /><text x="621" y="238" class="edge-label" text-anchor="middle">순번 도달</text></g><g class="map-edge" data-edge="capacity-admission"><path id="ticket-map-mermaid-L_capacity_admission_0" d="M714 335 H859 Q872 335 872 322 V284" class="flowchart-link" marker-end="url(#map-arrow-end)" /><text x="793" y="324" class="edge-label" text-anchor="middle">1명 입장 가능</text></g><g class="map-edge" data-edge="stock-hold"><path id="ticket-map-mermaid-L_stock_hold_0" d="M708 98 H825" class="flowchart-link" marker-end="url(#map-arrow-end)" /><text x="766" y="87" class="edge-label" text-anchor="middle">신청 수량 확보</text></g><g class="map-edge" data-edge="hold-admission"><path id="ticket-map-mermaid-L_hold_admission_0" d="M916 130 V214" class="flowchart-link" marker-end="url(#map-arrow-end)" /><text x="956" y="175" class="edge-label" text-anchor="middle">전량 확보</text></g><g class="map-edge" data-edge="admission-booking"><path id="ticket-map-mermaid-L_admission_booking_0" d="M952 281 V420" class="flowchart-link" marker-end="url(#map-arrow-end)" /><text x="903" y="364" class="edge-label" text-anchor="middle">결제 단계 진입</text></g><g class="map-edge" data-edge="booking-payment"><path id="ticket-map-mermaid-L_booking_payment_0" d="M828 443 H711" class="flowchart-link" marker-end="url(#map-arrow-end)" /><text x="769" y="434" class="edge-label" text-anchor="middle">승인 요청</text></g><g class="map-edge" data-edge="payment-pg"><path id="ticket-map-mermaid-L_payment_pg_0" d="M529 455 H412" class="flowchart-link" marker-end="url(#map-arrow-end)" marker-start="url(#map-arrow-end)" /><text x="470" y="443" class="edge-label" text-anchor="middle">인증·승인·조회</text></g><g class="map-edge" data-edge="payment-booking"><path id="ticket-map-mermaid-L_payment_booking_0" d="M708 466 H825" class="flowchart-link" marker-end="url(#map-arrow-end)" /><text x="768" y="486" class="edge-label" text-anchor="middle">승인 확인</text></g><g class="map-edge map-reference" data-edge="hold-booking" data-relation="reference" role="group" aria-label="재고 선점과 예매 사이의 참조 관계. 예매 건별 선점 수량을 나타냅니다.">
+  <title>예매 건별 선점 수량 참조</title>
+  <path id="ticket-map-mermaid-L_hold_booking_0" class="flowchart-link" d="M1004 98 H1055 Q1068 98 1068 111 V442 Q1068 455 1055 455 H1007" stroke-dasharray="2 5" marker-end="url(#map-arrow-end)" />
+  <g aria-hidden="true">
+    <rect x="1035" y="276" width="66" height="40" rx="6" fill="#f7faf9" stroke="#c9d6d4" />
+    <text class="edge-label" x="1068" y="292" text-anchor="middle">
+      <tspan x="1068">예매 건별</tspan><tspan x="1068" dy="16">선점 수량</tspan>
+    </text>
+  </g>
+</g><g id="ticket-map-mermaid-flowchart-publisher-0" class="node concept-node external" data-node="publisher" transform="translate(92,98)" role="button" tabindex="0" aria-label="일정 발행 서버 · Schedule Publisher" aria-pressed="false"><rect x="-78.0" y="-32" width="156" height="64" rx="10" class="node-surface" /><rect x="-67.0" y="-15" width="30" height="30" rx="8" fill="#e8edf1" /><path transform="translate(-62.0,-10) scale(.83)" d="M4 6h12 M4 10h8 M4 14h7 M14 13l5 4-5 4z" fill="none" stroke="#5d7180" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /><text x="-28.0" y="-2" class="node-title" text-anchor="start">일정 발행 서버</text><text x="-28.0" y="17" class="node-subtitle" text-anchor="start">Schedule Publisher</text></g><g id="ticket-map-mermaid-flowchart-screening-1" class="node concept-node availability" data-node="screening" transform="translate(357,98)" role="button" tabindex="0" aria-label="상영 회차 · Screening" aria-pressed="false"><rect x="-88.0" y="-32" width="176" height="64" rx="10" class="node-surface" /><rect x="-77.0" y="-15" width="30" height="30" rx="8" fill="#e4f3ed" /><path transform="translate(-72.0,-10) scale(.83)" d="M4 7h16v13H4z M7 4v5 M17 4v5 M4 11h16 M8 15h2 M13 15h3" fill="none" stroke="#187766" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /><text x="-38.0" y="-2" class="node-title" text-anchor="start">상영 회차</text><text x="-38.0" y="17" class="node-subtitle" text-anchor="start">Screening</text></g><g id="ticket-map-mermaid-flowchart-stock-5" class="node concept-node availability" data-node="stock" transform="translate(620,98)" role="button" tabindex="0" aria-label="입장권 재고 · Ticket Inventory" aria-pressed="false"><rect x="-88.0" y="-32" width="176" height="64" rx="10" class="node-surface" /><rect x="-77.0" y="-15" width="30" height="30" rx="8" fill="#e4f3ed" /><path transform="translate(-72.0,-10) scale(.83)" d="M3 9l9-5 9 5-9 5z M3 13l9 5 9-5 M3 17l9 5 9-5" fill="none" stroke="#187766" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /><text x="-38.0" y="-2" class="node-title" text-anchor="start">입장권 재고</text><text x="-38.0" y="17" class="node-subtitle" text-anchor="start">Ticket Inventory</text></g><g id="ticket-map-mermaid-flowchart-hold-13" class="node concept-node availability" data-node="hold" transform="translate(916,98)" role="button" tabindex="0" aria-label="재고 확보 · Inventory Hold" aria-pressed="false"><rect x="-88.0" y="-32" width="176" height="64" rx="10" class="node-surface" /><rect x="-77.0" y="-15" width="30" height="30" rx="8" fill="#e4f3ed" /><path transform="translate(-72.0,-10) scale(.83)" d="M6 11h12v9H6z M8 11V8a4 4 0 018 0v3 M12 15v2" fill="none" stroke="#187766" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /><text x="-38.0" y="-2" class="node-title" text-anchor="start">재고 확보</text><text x="-38.0" y="17" class="node-subtitle" text-anchor="start">Inventory Hold</text><g data-example-only="" aria-hidden="true" transform="translate(32.0,-39)"><rect width="60" height="20" rx="10" class="example-badge" /><text x="30" y="14" class="example-badge-label" text-anchor="middle">3장 확보</text></g></g><g id="ticket-map-mermaid-flowchart-user-6" class="node concept-node external" data-node="user" transform="translate(92,249)" role="button" tabindex="0" aria-label="인증된 사용자 · Authenticated User" aria-pressed="false"><rect x="-78.0" y="-32" width="156" height="64" rx="10" class="node-surface" /><rect x="-67.0" y="-15" width="30" height="30" rx="8" fill="#e8edf1" /><path transform="translate(-62.0,-10) scale(.83)" d="M12 12a4 4 0 100-8 4 4 0 000 8z M5 20a7 7 0 0114 0" fill="none" stroke="#5d7180" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /><text x="-28.0" y="-2" class="node-title" text-anchor="start">인증된 사용자</text><text x="-28.0" y="17" class="node-subtitle" text-anchor="start">Authenticated User</text></g><g id="ticket-map-mermaid-flowchart-entry-3" class="node concept-node queue" data-node="entry" transform="translate(357,249)" role="button" tabindex="0" aria-label="대기 신청 · Queue Entry" aria-pressed="false"><rect x="-88.0" y="-32" width="176" height="64" rx="10" class="node-surface" /><rect x="-77.0" y="-15" width="30" height="30" rx="8" fill="#e6eff8" /><path transform="translate(-72.0,-10) scale(.83)" d="M8 6h12 M8 12h10 M8 18h7 M4 6h.4 M4 12h.4 M4 18h.4" fill="none" stroke="#366a91" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /><text x="-38.0" y="-2" class="node-title" text-anchor="start">대기 신청</text><text x="-38.0" y="17" class="node-subtitle" text-anchor="start">Queue Entry</text></g><g id="ticket-map-mermaid-flowchart-capacity-10" class="node concept-node queue" data-node="capacity" transform="translate(620,335)" role="button" tabindex="0" aria-label="동시 결제 정원 · Checkout Capacity" aria-pressed="false"><rect x="-94.0" y="-32" width="188" height="64" rx="10" class="node-surface" /><rect x="-83.0" y="-15" width="30" height="30" rx="8" fill="#e6eff8" /><path transform="translate(-78.0,-10) scale(.83)" d="M9 12a3 3 0 100-6 3 3 0 000 6z M3 19a6 6 0 0112 0 M16 6a3 3 0 010 6 M17 14a5 5 0 014 5" fill="none" stroke="#366a91" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /><text x="-44.0" y="-2" class="node-title" text-anchor="start">동시 결제 정원</text><text x="-44.0" y="17" class="node-subtitle" text-anchor="start">Checkout Capacity</text><g data-example-only="" aria-hidden="true" transform="translate(38.0,-39)"><rect width="60" height="20" rx="10" class="example-badge" /><text x="30" y="14" class="example-badge-label" text-anchor="middle">1명 배정</text></g></g><g id="ticket-map-mermaid-flowchart-admission-9" class="node concept-node queue" data-node="admission" transform="translate(916,249)" role="button" tabindex="0" aria-label="입장 허용 · Admission" aria-pressed="false"><rect x="-88.0" y="-32" width="176" height="64" rx="10" class="node-surface" /><rect x="-77.0" y="-15" width="30" height="30" rx="8" fill="#e6eff8" /><path transform="translate(-72.0,-10) scale(.83)" d="M13 4h6v16h-6 M3 12h11 M10 8l4 4-4 4" fill="none" stroke="#366a91" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /><text x="-38.0" y="-2" class="node-title" text-anchor="start">입장 허용</text><text x="-38.0" y="17" class="node-subtitle" text-anchor="start">Admission</text></g><g id="ticket-map-mermaid-flowchart-booking-17" class="node concept-node booking" data-node="booking" transform="translate(916,455)" role="button" tabindex="0" aria-label="예매 · Booking" aria-pressed="false"><rect x="-88.0" y="-32" width="176" height="64" rx="10" class="node-surface" /><rect x="-77.0" y="-15" width="30" height="30" rx="8" fill="#eeeafa" /><path transform="translate(-72.0,-10) scale(.83)" d="M3 7h18v4a2 2 0 000 4v3H3v-3a2 2 0 000-4z M15 7v2 M15 12v1 M15 16v2" fill="none" stroke="#675492" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /><text x="-38.0" y="-2" class="node-title" text-anchor="start">예매</text><text x="-38.0" y="17" class="node-subtitle" text-anchor="start">Booking</text></g><g id="ticket-map-mermaid-flowchart-payment-19" class="node concept-node payment" data-node="payment" transform="translate(620,455)" role="button" tabindex="0" aria-label="결제 · Payment" aria-pressed="false"><rect x="-88.0" y="-32" width="176" height="64" rx="10" class="node-surface" /><rect x="-77.0" y="-15" width="30" height="30" rx="8" fill="#fbefde" /><path transform="translate(-72.0,-10) scale(.83)" d="M3 6h18v13H3z M3 10h18 M6 15h5" fill="none" stroke="#946331" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /><text x="-38.0" y="-2" class="node-title" text-anchor="start">결제</text><text x="-38.0" y="17" class="node-subtitle" text-anchor="start">Payment</text></g><g id="ticket-map-mermaid-flowchart-pg-21" class="node concept-node external" data-node="pg" transform="translate(333,455)" role="button" tabindex="0" aria-label="모의 결제사 · Fake PG" aria-pressed="false"><rect x="-78.0" y="-32" width="156" height="64" rx="10" class="node-surface" /><rect x="-67.0" y="-15" width="30" height="30" rx="8" fill="#e8edf1" /><path transform="translate(-62.0,-10) scale(.83)" d="M4 10l8-6 8 6 M5 11h14 M7 12v6 M12 12v6 M17 12v6 M4 20h16" fill="none" stroke="#5d7180" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /><text x="-28.0" y="-2" class="node-title" text-anchor="start">모의 결제사</text><text x="-28.0" y="17" class="node-subtitle" text-anchor="start">Fake PG</text></g></g><g id="hierarchy-layer" aria-label="컨텍스트와 하위 도메인의 소속 관계"></g></svg>
+   </div>
+   <div class="board-foot"><span id="stage-caption" class="stage-caption">전체 모델</span><span class="hint">휠로 확대·축소 · 드래그로 이동</span></div>
+  </section>
+  <aside class="inspector" aria-label="선택한 개념과 도메인 규칙">
+   <div class="inspect-head"><svg class="icon" aria-hidden="true"><use href="#i-detail"/></svg><span id="inspector-label">모델 안내</span><button class="icon-button" type="button" id="clear-selection" aria-label="개념 선택 해제" title="선택 해제" hidden><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></div>
+   <div class="inspect-body" id="inspector-content"></div>
+   <section class="example-section" id="example-section" hidden>
+    <h3><svg class="icon" aria-hidden="true"><use href="#i-ticket"/></svg>입장권 3장 신청</h3>
+    <div class="example-counts"><div><span>확보할 입장권</span><strong>3장</strong></div><div><span>점유할 결제 자리</span><strong>1명</strong></div></div>
+    <p>자기 차례에 두 조건을 모두 충족하면 입장합니다. 승인 결과를 확인하는 동안에도 둘 다 유지합니다.</p>
+   </section>
+  </aside>
+ </div>
+ <details class="text-map"><summary>모델과 경계를 텍스트로 보기</summary><div class="fallback-body">
+ <ol>
+  <li>상영 일정 발행 서버가 Kafka로 일정을 보내면 회차별 예매 오픈 시각과 판매 수량을 등록합니다. 인증된 사용자는 오픈 후 회차와 입장권 수량을 정해 줄을 섭니다.</li>
+  <li>자기 순번에 결제 자리 1명과 신청 수량 전량을 확보해야 입장합니다. 선두 신청 수량보다 가용 수량이 작으면 반환 가능성이 있는 동안 기다립니다. 반환 가능한 표까지 합쳐도 부족하면 구매 불가를 알리고 다음 순번을 처리합니다.</li>
+  <li>예매의 주문 정보와 인증 금액을 대조한 뒤 Payments가 Fake PG에 승인을 요청합니다. 승인 응답 유실 시 결과 확인까지 수량과 자리를 유지합니다. 승인되면 판매를 확정하고 자리를 반환하며, 거절이 확정되면 둘 다 반환합니다.</li>
+ </ol>
+ <table><thead><tr><th>컨텍스트</th><th>1·2단계</th><th>3단계</th></tr></thead><tbody>
+ <tr><th>Ticket Availability</th><td colspan="2">회차의 오픈 일정과 판매 가능·선점 중·판매 확정 수량</td></tr>
+ <tr><th>Booking</th><td>대기 순서·입장과 개별 예매의 신청·선점 수량, 예매 확정</td><td>개별 예매의 신청·선점 수량, 판매 확정과 선점 해제</td></tr>
+ <tr><th>Waiting Room</th><td>Booking에 포함</td><td>대기 순서, 입장 허용, 동시 결제 정원</td></tr>
+ <tr><th>Payments</th><td colspan="2">Fake PG에 결제 승인 요청 및 결과 확인</td></tr></tbody></table>
+ <p class="inventory-note">개념 관계도의 점선은 재고 선점과 개별 예매의 수량 관계를 나타냅니다. Redis 관리 서버와 결제 이벤트를 받아 실제 수량을 갱신할 주체는 미정입니다.</p>
+ <div id="hierarchy-text"></div>
+ </div></details>
+ <p id="announcement" class="sr-only" role="status" aria-live="polite"></p>
+</main>
+<template id="hold-flow-template"><section class="hold-flow">
+ <h4>입장권 3장을 신청한 예매</h4>
+ <p class="inventory-note">판매 가능 수량이 10장인 회차에서 이 예매 한 건만 진행하는 예시입니다. 입장 이후의 각 행은 결제 결과에 따른 경우를 보여줍니다.</p>
+ <table class="hold-ledger"><thead><tr><th scope="col">시점 또는 결과</th><th scope="col">이 예매의 선점</th><th scope="col">회차 판매 가능</th></tr></thead><tbody>
+ <tr><th scope="row">대기 중</th><td>신청 3장 · 선점 0장</td><td>10장</td></tr>
+ <tr><th scope="row">대기열 통과</th><td>신청한 3장 전량 선점</td><td>7장</td></tr>
+ <tr><th scope="row">승인 응답 유실</th><td>결과 확인까지 3장 유지</td><td>7장</td></tr>
+ <tr><th scope="row">승인 확인</th><td>선점한 3장 판매 확정</td><td>7장</td></tr>
+ <tr><th scope="row">거절 확정 또는 승인 요청 전 기한 만료</th><td>3장 전량 해제</td><td>10장</td></tr>
+ </tbody></table><p class="note-design"><b>후속 설계</b>　Redis 관리 서버와 결제 이벤트를 받아 실제 수량을 갱신할 주체는 미정입니다.</p>
+</section></template>
+<dialog id="domain-dialog" class="domain-dialog" aria-labelledby="domain-title" aria-describedby="domain-summary">
+ <div class="dialog-head"><div><h2 id="domain-title"></h2><p id="domain-summary"></p></div>
+ <button type="button" class="icon-button" id="close-domain" aria-label="도메인 상세 닫기" title="닫기 (Esc)" autofocus><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></div>
+ <div class="dialog-view"><b>소속 기준</b><span id="dialog-stage-label"></span><div role="group" id="dialog-stages" aria-label="상세 모델 소속 기준"><button type="button" data-model-stage="early">1·2단계</button> <button type="button" data-model-stage="late">3단계</button></div></div>
+ <div class="domain-columns"><nav class="subdomain-nav" aria-label="하위 도메인"><h3>하위 도메인</h3><div id="subdomain-list"></div></nav>
+ <section class="subdomain-detail" id="subdomain-detail" aria-labelledby="subdomain-title"></section></div>
+ <p class="dialog-foot">하위 도메인 분류와 VO 이름은 설계 초안입니다. 각 규칙의 합의 여부를 따로 표시했습니다.</p>
+</dialog>
+<script id="subdomain-data" type="application/json">[{"key":"sales-scheduling","owner":"Ticket Availability","en":"Sales Scheduling","ko":"예매 오픈 일정 관리","responsibility":"상영 일정 이벤트에서 회차와 오픈 시각을 읽고, 해당 회차의 대기 신청을 언제부터 받을지 정합니다.","nodes":["screening"],"vos":[{"en":"ScreeningId","ko":"상영 회차 식별값","meaning":"일정 이벤트와 예매 요청이 가리키는 상영 회차를 구별하는 값입니다.","rules":[{"status":"agreed","text":"같은 영화의 서로 다른 상영 회차는 각각의 일정과 재고를 갖습니다."},{"status":"draft","text":"회차 식별값의 형식과 발급 주체는 아직 정하지 않았습니다."}]},{"en":"BookingOpensAt","ko":"예매 오픈 시각","meaning":"해당 회차의 예매 대기를 처음 신청할 수 있는 시각입니다.","rules":[{"status":"agreed","text":"일정 이벤트를 미리 받아도 오픈 시각이 되어야 대기 신청을 받습니다."},{"status":"draft","text":"이미 등록한 오픈 시각에 대한 정정 이벤트를 허용할지는 미정입니다."}]}]},{"key":"ticket-inventory-management","owner":"Ticket Availability","en":"Ticket Inventory Management","ko":"입장권 재고 관리","responsibility":"한 회차에서 지금 몇 장을 더 판매할 수 있는지 설명합니다. 가용 수량, 여러 예매가 선점 중인 수량, 판매가 확정된 수량을 회차 단위로 봅니다.","nodes":["stock","hold"],"vos":[{"en":"TicketQuantity","ko":"입장권 수량","meaning":"입장권이 몇 장인지를 나타내는 불변 값입니다. 같은 3장은 누가 신청했든 같은 수량입니다.","rules":[{"status":"agreed","text":"구매 신청은 1장 이상의 정수 수량을 사용하고, 판매할 수 있는 재고 수량은 0장이 될 수 있습니다."},{"status":"agreed","text":"3장을 신청한 사용자의 입장에는 3장 전부를 확보해야 합니다."},{"status":"draft","text":"한 번의 구매 신청에 적용할 최대 장수는 미정입니다."}]},{"en":"StockBalance","ko":"회차별 재고 현황","meaning":"한 회차에서 판매할 수 있는 표, 예매들이 선점 중인 표, 이미 판매한 표의 수량을 모은 값입니다.","rules":[{"status":"agreed","text":"선점한 표는 판매 가능 수량에서 빠집니다. 결제 승인이 확인되면 선점 수량이 판매 확정 수량으로 옮겨가고, 거절 확정이나 승인 요청 전 기한 만료 때는 다시 판매할 수 있습니다."},{"status":"agreed","text":"승인 요청 후 응답이 유실되면 그 주문의 수량은 결과를 확인할 때까지 확보 수량에 남습니다."}]}]},{"key":"payment-approval","owner":"Payments","en":"Payment Approval","ko":"결제 승인","responsibility":"결제수단 인증을 마친 주문과 결제 금액을 대조한 뒤 Fake PG에 승인을 요청합니다.","nodes":["payment"],"vos":[{"en":"PaymentAmount","ko":"결제 금액","meaning":"한 주문에 대해 구매자가 결제할 금액을 나타내는 값입니다.","rules":[{"status":"agreed","text":"인증 결과로 돌아온 금액이 서버에 저장한 주문 금액과 일치해야 승인을 요청합니다."},{"status":"draft","text":"POC에서 원화만 지원할지와 금액의 저장 단위는 미정입니다."}]},{"en":"PaymentKey","ko":"PG 결제 식별키","meaning":"결제수단 인증이 끝나면 Fake PG가 발급하는 식별값입니다.","rules":[{"status":"agreed","text":"이 키로 해당 결제의 승인을 요청하고, 응답이 유실되면 같은 결제의 결과를 조회합니다."},{"status":"agreed","text":"키를 발급받은 시점에는 인증만 끝났습니다. 판매 확정에는 PG의 승인 결과가 필요합니다."}]}]},{"key":"payment-reconciliation","owner":"Payments","en":"Payment Reconciliation","ko":"승인 결과 확인·재처리","responsibility":"승인 응답이 유실된 주문의 결과를 Fake PG에서 다시 확인해 예매에 전달합니다.","nodes":["payment"],"vos":[{"en":"IdempotencyKey","ko":"승인 요청 멱등키","meaning":"같은 승인 요청의 재시도를 식별하는 값입니다.","rules":[{"status":"agreed","text":"승인 요청을 재시도할 때는 처음 사용한 키를 그대로 보냅니다."},{"status":"draft","text":"키의 생성 방식과 보관 기간은 미정입니다."}]},{"en":"ApprovalOutcome","ko":"승인 결과 확인값","meaning":"예매 서비스에 알려줄 수 있는 현재의 확인 결과를 나타냅니다. 승인 확인, 거절 확인, 결과 미확인을 구분합니다.","rules":[{"status":"agreed","text":"승인 요청 후 응답을 받지 못하면 결과 미확인으로 두고, 실제 결과를 확인할 때까지 입장권과 결제 자리를 유지합니다."},{"status":"agreed","text":"여러 서버가 같은 승인 결과를 확인해도 한 주문의 판매 확정과 결제 자리 반환은 한 번만 반영합니다."},{"status":"draft","text":"결과 미확인 주문의 조회 간격과 재시도 횟수는 미정입니다."}]}]},{"key":"booking-ticket-hold","owner":"Booking","en":"Booking Ticket Hold","ko":"예매 건별 입장권 선점","responsibility":"한 예매가 신청한 수량과 입장 시 선점한 수량을 연결합니다. 결제 결과에 따라 해당 예매의 선점을 유지하거나 판매 확정·해제합니다.","nodes":["booking"],"vos":[{"en":"BookingTicketQuantities","ko":"예매 건별 신청·선점 수량","meaning":"한 예매가 신청한 장수와 현재 선점 중인 장수를 함께 나타내는 값입니다. 3장을 신청하면 대기 중에는 0장, 입장 시에는 3장을 선점합니다.","rules":[{"status":"agreed","text":"대기열을 통과할 때 신청 수량 전량을 선점합니다."},{"status":"agreed","text":"승인이 확인되면 선점분을 판매 확정합니다. 거절이 확정되거나 승인 요청 전 구매 기한이 만료되면 전량 해제합니다."},{"status":"agreed","text":"승인 응답이 유실되면 실제 결과를 확인할 때까지 선점을 유지합니다."}]}]},{"key":"booking-request","owner":"Booking","en":"Booking Requests","ko":"예매 신청 관리","responsibility":"사용자가 선택한 회차와 수량을 구매 내역에 연결해 어떤 입장권을 신청했는지 설명합니다.","nodes":["booking"],"vos":[{"en":"BookingItem","ko":"예매 항목","meaning":"어느 상영 회차의 입장권을 몇 장 신청했는지 나타내는 값입니다. 예를 들어 20시 상영 회차 입장권 × 3장 전체가 예매 항목이고, 그 안의 3장이 입장권 수량(TicketQuantity)입니다.","rules":[{"status":"agreed","text":"사용자는 줄을 설 때 한 회차에서 원하는 장수를 한 번에 신청합니다."},{"status":"agreed","text":"신청 수량을 기록해도 대기 중에는 재고를 차감하지 않습니다."},{"status":"draft","text":"예매 기록을 처음 만드는 시점과 신청 후 수량 변경 허용 여부는 미정입니다."}]}]},{"key":"booking-confirmation","owner":"Booking","en":"Booking Confirmation","ko":"예매 확정","responsibility":"Payments가 확인한 결제 결과를 받아 사용자에게 보여 줄 예매 결과를 결정합니다.","nodes":["booking"],"vos":[{"en":"BookingOutcome","ko":"예매 처리 결과","meaning":"한 예매의 구매 결과가 확정됐는지, 아직 결제 결과를 기다리는지를 나타내는 값입니다.","rules":[{"status":"agreed","text":"결제 승인이 확인되면 예매를 확정합니다. 승인 응답이 유실되면 결과 확인을 기다립니다."},{"status":"agreed","text":"여러 인스턴스가 같은 승인 결과를 받아도 예매 한 건의 판매 확정과 결제 자리 반환은 각각 한 번만 반영합니다."},{"status":"agreed","text":"승인 요청 전에 구매 기한이 지난 주문은 이후 승인 요청을 차단합니다."}]}]},{"key":"queue-ordering","owner":"Waiting Room","en":"Queue Management","ko":"대기 순서 관리","responsibility":"회차별 대기 순서를 지키고, 선두의 신청 수량을 채울 수 있을지에 따라 다음 순번을 처리합니다.","nodes":["entry"],"vos":[{"en":"QueuePosition","ko":"회차 내 대기 순번","meaning":"한 상영 회차의 대기열에서 특정 신청이 갖는 순서를 나타냅니다.","rules":[{"status":"agreed","text":"한 번에 여러 장을 신청해도 대기 순번은 하나입니다."},{"status":"draft","text":"동일 사용자의 같은 회차 중복 신청과 동시 도착 요청의 순서 결정 방식은 미정입니다."}]},{"en":"QueueHeadDecision","ko":"선두 신청 처리 판단","meaning":"재고 도메인의 가용 수량과 반환 가능 수량을 기준으로 선두 신청을 진행하거나 기다리거나 종료할지 나타냅니다.","rules":[{"status":"agreed","text":"선두가 3장을 원하고 지금 2장이면, 한 장 이상 돌아올 가능성이 있는 동안 뒤의 1장 신청자도 대기합니다."},{"status":"agreed","text":"반환 가능한 표까지 합쳐도 선두의 수량을 채울 수 없으면 구매 불가를 알리고 다음 순번을 처리합니다."}]}]},{"key":"admission-control","owner":"Waiting Room","en":"Admission Control","ko":"입장 및 동시 정원 관리","responsibility":"자기 차례인 사용자의 입장 조건을 확인하고, 결제 단계에 머무는 인원을 회차별 정원 안으로 제한합니다.","nodes":["admission","capacity"],"vos":[{"en":"CheckoutLimit","ko":"동시 결제 인원 상한","meaning":"한 회차에서 동시에 결제 단계에 머물 수 있는 최대 사용자 수입니다.","rules":[{"status":"agreed","text":"입장권 3장을 신청한 한 사람도 결제 정원에서는 한 명으로 셉니다."},{"status":"agreed","text":"승인 결과를 모르는 사용자는 계속 정원에 포함합니다. 승인·거절이 확정되거나 승인 요청 전 구매 기한이 지나면 자리를 반환합니다."},{"status":"draft","text":"회차별 정원 수치와 운영 중 정원 변경 방식은 미정입니다."}]},{"en":"AdmissionRequirement","ko":"입장에 필요한 수량과 자리","meaning":"선두 사용자의 신청 수량 전부와 결제 자리 한 명분을 묶어 표현한 값입니다.","rules":[{"status":"agreed","text":"재고 도메인에서 신청 수량 전부를 확보하고 결제 자리 하나를 배정할 수 있어야 입장을 허용합니다."},{"status":"agreed","text":"같은 입장 요청이 반복돼도 입장권 수량과 결제 자리는 한 번만 배정합니다."}]}]}]</script>
+<script type="text/plain" id="mermaid-source">flowchart LR
+    publisher["Schedule Publisher<br/>상영 일정 발행 서버"] -->|"Kafka 일정 이벤트"| screening["Screening<br/>상영 회차"]
+    screening -->|"예매 오픈"| entry["Queue Entry<br/>대기 신청"]
+    screening -->|"판매 수량 설정"| stock["Ticket Inventory<br/>입장권 재고"]
+    user["Authenticated User<br/>인증된 사용자"] -->|"회차·수량 선택"| entry
+    entry -->|"순번 도달"| admission["Admission<br/>입장 허용"]
+    capacity["Checkout Capacity<br/>동시 결제 정원"] -->|"1명 입장 가능"| admission
+    stock -->|"신청 수량 확보"| hold["Inventory Hold<br/>재고 확보"]
+    hold -->|"전량 확보"| admission
+    admission -->|"결제 단계 진입"| booking["Booking<br/>예매"]
+    booking -->|"승인 요청"| payment["Payment<br/>결제"]
+    payment <-->|"인증·승인·결과 조회"| pg["Fake PG<br/>모의 결제사"]
+    payment -->|"승인 확인"| booking
+    hold -. 예매 건별 선점 수량 .-> booking
+</script>
+<script type="application/json" id="domain-data">{"publisher":{"en":"Schedule Publisher","ko":"상영 일정 발행 서버","kind":"외부 시스템","summary":"상영 회차와 예매 오픈 시각을 담은 일정 이벤트를 Kafka로 발행합니다.","rules":["이벤트를 받은 회차 판매 서비스가 예매 오픈을 예약합니다."],"early":"외부 시스템","late":"외부 시스템"},"screening":{"en":"Screening","ko":"상영 회차","kind":"도메인 개념","summary":"한 편의 영화를 특정 시각에 상영하는 회차를 뜻합니다.","rules":["회차별로 예매 오픈 시각과 입장권 수량을 관리합니다.","예매 오픈 시각이 되면 해당 회차의 대기 신청을 받습니다."],"early":"Ticket Availability","late":"Ticket Availability"},"stock":{"en":"Ticket Inventory","ko":"입장권 재고","kind":"도메인 개념","summary":"상영 회차별로 지금 판매 가능한 입장권이 몇 장인지 나타냅니다.","rules":["배정 가능 수량, 결제를 위해 확보한 수량, 판매가 확정된 수량을 구분합니다.","반환 가능 수량까지 합쳐도 선두의 신청 수량에 못 미치면 구매 불가를 알리고 다음 신청을 처리합니다."],"early":"Ticket Availability","late":"Ticket Availability"},"hold":{"en":"Inventory Hold","ko":"재고 확보","kind":"도메인 개념","summary":"회차에서 예매에 배정한 표입니다. Ticket Availability는 회차 전체의 선점 수량을, Booking은 그중 해당 예매가 선점한 수량을 봅니다.","rules":["PG 승인을 확인하면 확보한 수량을 판매 확정합니다.","결제 거절이 확정되거나 승인 요청 전에 구매 기한이 만료되면 확보한 수량을 반환합니다.","승인 요청 후 응답이 유실되면 결과를 확인할 때까지 수량을 유지합니다."],"early":"Ticket Availability","late":"Ticket Availability"},"user":{"en":"Authenticated User","ko":"인증된 사용자","kind":"참여자","summary":"로그인을 마친 사용자가 상영 회차와 구매 수량을 골라 대기를 신청합니다.","rules":["입장이 허용된 뒤 결제수단을 인증하고 결제를 진행합니다."],"early":"사용자","late":"사용자"},"entry":{"en":"Queue Entry","ko":"대기 신청","kind":"도메인 개념","summary":"사용자가 원하는 회차와 수량을 신청하면 대기 순번을 받습니다.","rules":["대기 중에는 입장권 재고를 확보하지 않습니다.","선두가 3장을 신청했고 지금 2장만 있어도, 1장 이상 돌아올 수 있다면 뒤의 1장 신청자도 대기합니다.","한 사용자의 같은 회차 중복 신청 허용 여부는 미정입니다."],"early":"Booking","late":"Waiting Room"},"capacity":{"en":"Checkout Capacity","ko":"동시 결제 정원","kind":"도메인 개념","summary":"회차마다 동시에 결제 단계에 머물 수 있는 인원을 제한합니다.","rules":["3장을 신청한 사용자 한 명이 입장하면 결제 자리 한 개를 사용합니다.","승인 결과가 불명확한 동안에도 결제 자리를 유지합니다.","승인·거절이 확정되거나 승인 요청 전 구매 기한이 지나면 자리를 반환합니다."],"early":"Booking","late":"Waiting Room"},"admission":{"en":"Admission","ko":"입장 허용","kind":"도메인 개념","summary":"자기 순번에 결제 자리 한 개와 신청한 입장권 전량을 확보하면 입장을 허용합니다.","rules":["입장이 허용된 사용자는 결제 단계로 넘어갑니다.","같은 입장 요청을 다시 처리해도 재고와 결제 자리를 중복 배정하지 않습니다."],"early":"Booking","late":"Waiting Room"},"booking":{"en":"Booking","ko":"예매","kind":"도메인 개념","summary":"개별 예매의 회차, 신청 수량, 입장 시 선점한 수량과 최종 구매 결과를 연결합니다.","rules":["승인 확인 시 선점분을 판매 확정합니다. 거절 확정 또는 승인 요청 전 기한 만료 시 선점을 해제하고, 승인 응답이 유실되면 확인까지 선점을 유지합니다.","같은 승인 결과가 여러 인스턴스에 도착해도 판매 확정과 결제 자리 반환을 한 번만 반영합니다.","승인 요청 없이 구매 기한이 만료된 주문은 이후 승인을 요청할 수 없습니다."],"early":"Booking","late":"Booking"},"payment":{"en":"Payment","ko":"결제","kind":"도메인 개념","summary":"결제수단 인증 후 주문과 금액을 대조하고 Fake PG에 승인을 요청합니다.","rules":["승인 응답이 유실되면 결제 조회나 같은 멱등키의 승인 재시도로 결과를 확인합니다.","PG의 승인 결과를 예매에 전달합니다."],"early":"Payments","late":"Payments"},"pg":{"en":"Fake PG","ko":"모의 전자결제대행사","kind":"외부 시스템","summary":"구매자의 결제수단 인증과 가맹점의 서버 승인 요청을 처리합니다.","rules":["인증이 끝나면 결제 키를 발급하고, 승인 요청에 대한 결과를 기록합니다.","승인 기록 직후 응답만 유실되는 상황을 재현하며, 기록된 결과는 다시 조회할 수 있습니다."],"early":"외부 시스템","late":"외부 시스템"}}</script>
+<script>
+(() => {
+  "use strict";
+
+  const root = document.documentElement;
+  const map = document.getElementById("domain-map");
+  const byId = (id) => document.getElementById(id);
+  const concepts = JSON.parse(byId("domain-data").textContent);
+  const nodes = [...map.querySelectorAll("[data-node]")];
+  const stageButtons = [...document.querySelectorAll("button[data-view]")];
+  const initialView = map.viewBox.baseVal;
+  const home = {
+    x: initialView.x, y: initialView.y,
+    width: initialView.width, height: initialView.height
+  };
+  const stages = {
+    all: {
+      title: "입장 허용의 세 조건",
+      intro: "선두의 사용자가 신청한 표 전량과 결제 자리 하나를 확보하면 결제 단계로 넘어갑니다.",
+      caption: "전체 모델 · 개념 간 관계"
+    },
+    early: {
+      title: "대기와 예매를 함께",
+      intro: "1단계와 2단계의 경계는 같습니다. Booking 안에서 대기열 처리 방식을 최적화합니다.",
+      caption: "1·2단계 · Booking 안에서 대기열 최적화"
+    },
+    late: {
+      title: "대기열 분리",
+      intro: "대기 순서와 입장 허용은 Waiting Room으로 이동합니다. 예매 한 건의 신청·선점 수량과 판매 확정은 Booking에서 확인합니다.",
+      caption: "3단계 · Waiting Room 분리"
+    }
+  };
+  const contextNames = ["Ticket Availability", "Booking", "Waiting Room", "Payments"];
+  const stageLabels = {all:"전체 모델", early:"1·2단계", late:"3단계"};
+  const exampleKeys = new Set(["hold", "capacity", "admission"]);
+  let stage = "all";
+  let mapMode = location.hash === "#subdomains" ? "subdomains" : "concepts";
+  let selected = null;
+  let example = false;
+  const subdomains = JSON.parse(byId("subdomain-data").textContent);
+  const domainDescriptions = {
+    "Ticket Availability":"회차의 예매 오픈 시각과 지금 판매 가능한 입장권 수량을 다룹니다.",
+    "Booking":"개별 예매의 신청 수량과 입장 시 선점한 수량을 연결하고 최종 구매 결과를 다룹니다.",
+    "Waiting Room":"회차별 대기 순서를 지키고 결제 단계에 들어갈 사용자를 결정합니다.",
+    "Payments":"결제수단 인증 정보를 검증하고 Fake PG에 승인을 요청해 결과를 확인합니다."
+  };
+  const dialog = byId("domain-dialog");
+  const domainIndex = byId("domain-index");
+  let detailOwner, detailStage, activeSubdomain, opener;
+  const hierarchyColumns = [
+    {name:"Ticket Availability", ko:"회차 판매", x:22, color:"#26776a", tint:"#e8f4ee",
+      keys:["sales-scheduling","ticket-inventory-management"]},
+    {name:"Booking", ko:"예매", x:292, color:"#68548f", tint:"#f0edf8",
+      keys:["booking-request","booking-ticket-hold","booking-confirmation"]},
+    {name:"Waiting Room", ko:"대기열", x:562, color:"#326f91", tint:"#e8f2f8",
+      keys:["queue-ordering","admission-control"]},
+    {name:"Payments", ko:"결제", x:832, color:"#8b5d2e", tint:"#faf0df",
+      keys:["payment-approval","payment-reconciliation"]}
+  ];
+
+  function hierarchyElement(tag, attributes, text) {
+    const item = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (const [attr, value] of Object.entries(attributes)) item.setAttribute(attr, String(value));
+    if (text !== undefined) item.textContent = text;
+    return item;
+  }
+
+  function renderHierarchy() {
+    const layer = byId("hierarchy-layer");
+    const edges = hierarchyElement("g", {class:"hier-edges","aria-hidden":"true"});
+    const buttons = hierarchyElement("g", {class:"hier-items"});
+    const notes = hierarchyElement("g", {class:"hier-notes","aria-hidden":"true"});
+    const models = new Map(subdomains.map(item => [item.key, item]));
+    const bookingColumn = hierarchyColumns[1];
+    const queueColumn = hierarchyColumns[2];
+    const rowTop = index => 148 + index * 118;
+    function connector(path, color, dashed = false) {
+      const attrs = {d:path, fill:"none", stroke:color, class:"hier-link"};
+      if (dashed) attrs["stroke-dasharray"] = "5 4";
+      edges.append(hierarchyElement("path", attrs));
+    }
+    function addNote(x, y, text, color) {
+      notes.append(hierarchyElement("text", {x,y,fill:color,class:"hier-line-label","text-anchor":"middle"}, text));
+    }
+    for (const column of hierarchyColumns) {
+      const isQueue = column.name === "Waiting Room";
+      const suppliedByBooking = isQueue && stage === "early";
+      const color = suppliedByBooking ? bookingColumn.color : column.color;
+      const tint = suppliedByBooking ? bookingColumn.tint : column.tint;
+      const spine = column.x + 12;
+      const entries = column.keys.map(key => models.get(key)).filter(Boolean);
+      if (!entries.length) continue;
+      if (!suppliedByBooking) {
+        const context = hierarchyElement("g", {
+          class:"hier-button hier-domain", transform:"translate(" + column.x + ",26)",
+          "data-hierarchy-domain":column.name, role:"button", tabindex:0,
+          "aria-haspopup":"dialog", "aria-label":column.name + " 도메인 상세"
+        });
+        context.append(
+          hierarchyElement("rect", {class:"hier-hit",width:252,height:66,rx:11,stroke:color,fill:tint}),
+          hierarchyElement("text", {x:15,y:29,class:"hier-domain-en",fill:color}, column.name),
+          hierarchyElement("text", {x:15,y:50,class:"hier-domain-ko"}, column.ko + (isQueue ? " · 3단계" : ""))
+        );
+        buttons.append(context);
+      }
+      const startY = suppliedByBooking ? 121 : 92;
+      connector("M" + spine + " " + startY + "V" + (rowTop(entries.length - 1) + 47), color);
+      entries.forEach((entry, index) => {
+        const y = rowTop(index);
+        const x = column.x + 32;
+        connector("M" + spine + " " + (y+47) + "H" + x, color);
+        const sub = hierarchyElement("g", {
+          class:"hier-button hier-subdomain", transform:"translate(" + x + "," + y + ")",
+          "data-subdomain-key":entry.key, role:"button", tabindex:0, "aria-haspopup":"dialog",
+          "aria-label":entry.ko + " · " + entry.en + ", 값 객체와 규칙 보기"
+        });
+        sub.append(
+          hierarchyElement("rect", {class:"hier-hit",width:221,height:94,rx:9,stroke:"#b2c3c9",fill:"#fff"}),
+          hierarchyElement("text", {x:12,y:24,class:"hier-sub-ko"}, entry.ko),
+          hierarchyElement("text", {x:12,y:41,class:"hier-sub-en"}, entry.en),
+          hierarchyElement("line", {x1:12,y1:50,x2:209,y2:50,stroke:"#e2e8eb"}),
+          hierarchyElement("text", {x:12,y:69,class:"hier-vo-key",fill:color}, "VO")
+        );
+        entry.vos.forEach((vo, index) => {
+          sub.append(hierarchyElement("text", {x:40,y:69 + index * 16,class:"hier-vo-name"}, vo.en));
+        });
+        buttons.append(sub);
+      });
+    }
+    if (stage !== "late") {
+      const x1 = bookingColumn.x + 12;
+      const x2 = queueColumn.x + 12;
+      connector("M" + x1 + " 121H" + x2, bookingColumn.color, stage === "all");
+      edges.append(hierarchyElement("circle", {cx:x2,cy:121,r:3.3,fill:bookingColumn.color}));
+      addNote((x1+x2)/2, 114, "1·2단계 대기·입장 소속", bookingColumn.color);
+    }
+    layer.replaceChildren(edges, buttons, notes);
+  }
+
+  function element(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text) node.textContent = text;
+    return node;
+  }
+  function section(heading) {
+    const block = element("section", "panel-section");
+    block.append(element("h3", "", heading));
+    return block;
+  }
+  function rulesList(rules) {
+    const list = element("ul", "rule-list");
+    for (const rule of rules) list.append(element("li", "", rule));
+    return list;
+  }
+  function ownerAt(subdomain, modelStage) {
+    return modelStage === "early" && subdomain.owner === "Waiting Room" ? "Booking" : subdomain.owner;
+  }
+  function domainLink(name, label, modelStage, concept) {
+    if (!contextNames.includes(name)) return element("p", "owner-line", label);
+    const button = element("button", "domain-link owner-link", label);
+    button.type = "button";
+    button.dataset.openDomain = name;
+    button.setAttribute("aria-haspopup", "dialog");
+    if (modelStage) button.dataset.ownerStage = modelStage;
+    if (concept) button.dataset.concept = concept;
+    return button;
+  }
+  function valueObjectView(vo, expanded) {
+    const card = element("details", "vo-detail");
+    card.dataset.vo = vo.en;
+    card.open = expanded;
+    const summary = element("summary", "", vo.en);
+    summary.append(element("span", "", vo.ko));
+    const content = element("div", "vo-copy");
+    content.append(element("p", "", vo.meaning));
+    const list = element("ul");
+    for (const rule of vo.rules) {
+      const item = element("li");
+      item.dataset.status = rule.status;
+      item.append(element("span", "rule-status", rule.status === "agreed" ? "합의" : "초안"),
+        element("span", "", rule.text));
+      list.append(item);
+    }
+    content.append(list);
+    card.append(summary, content);
+    return card;
+  }
+  function showSubdomain(item) {
+    activeSubdomain = item;
+    for (const button of byId("subdomain-list").querySelectorAll("button")) {
+      button.setAttribute("aria-pressed", String(button.dataset.subdomain === item.key));
+    }
+    const title = element("h3", "", item.ko);
+    title.id = "subdomain-title";
+    const detail = byId("subdomain-detail");
+    detail.replaceChildren(title, element("p", "sd-en", item.en),
+      element("p", "sd-purpose", item.responsibility));
+    if (item.owner === "Waiting Room") {
+      detail.append(element("p", "move-note", "1·2단계 Booking → 3단계 Waiting Room"));
+    }
+    if (item.key === "booking-ticket-hold" || item.key === "ticket-inventory-management") {
+      detail.append(byId("hold-flow-template").content.cloneNode(true));
+      const fromBooking = item.owner === "Booking";
+      const other = fromBooking ? "ticket-inventory-management" : "booking-ticket-hold";
+      const link = element("button", "domain-link owner-link", fromBooking ? "회차 전체 재고 보기" : "예매 건별 선점 보기");
+      link.type = "button";
+      link.dataset.openDomain = fromBooking ? "Ticket Availability" : "Booking";
+      link.addEventListener("click", () => {
+        detailOwner = link.dataset.openDomain;
+        renderDomain(other);
+        byId("subdomain-list").querySelector('[aria-pressed="true"]').focus({preventScroll:true});
+        dialog.scrollTop = 0;
+      });
+      detail.append(link);
+    }
+    detail.append(element("h4", "", "값 객체 (VO)"));
+    item.vos.forEach((vo, index) => detail.append(valueObjectView(vo, index === 0)));
+  }
+  function renderDomain(preferred) {
+    const list = subdomains.filter(item => ownerAt(item, detailStage) === detailOwner);
+    byId("domain-title").textContent = detailOwner;
+    byId("domain-summary").textContent = detailOwner === "Booking" && detailStage === "early"
+      ? "대기 순서와 입장을 관리하며, 개별 예매의 신청·선점 수량과 최종 구매 결과를 다룹니다."
+      : domainDescriptions[detailOwner];
+    byId("dialog-stage-label").textContent = stage === "all" ? "" : stageLabels[detailStage];
+    byId("dialog-stages").hidden = stage !== "all";
+    for (const button of byId("dialog-stages").querySelectorAll("button")) {
+      button.setAttribute("aria-pressed", String(detailStage === button.dataset.modelStage));
+    }
+    const nav = byId("subdomain-list");
+    nav.replaceChildren();
+    for (const item of list) {
+      const button = element("button", "", item.ko);
+      button.type = "button";
+      button.dataset.subdomain = item.key;
+      button.setAttribute("aria-controls", "subdomain-detail");
+      button.append(element("small", "", item.en));
+      button.addEventListener("click", () => showSubdomain(item));
+      nav.append(button);
+    }
+    showSubdomain(list.find(item => item.key === preferred) || list[0]);
+  }
+  function openDomain(name, trigger, requestedStage, concept, subdomainKey) {
+    detailStage = stage === "all" ? requestedStage || (name === "Waiting Room" ? "late" : "early") : stage;
+    detailOwner = name === "Waiting Room" && detailStage === "early" ? "Booking" : name;
+    const matching = subdomains.find(item => ownerAt(item, detailStage) === detailOwner && item.nodes.includes(concept));
+    opener = trigger;
+    renderDomain(subdomainKey || matching?.key);
+    dialog.showModal();
+    dialog.scrollTop = 0;
+  }
+  for (const button of domainIndex.querySelectorAll("button")) {
+    button.addEventListener("click", () => openDomain(button.dataset.domain, button));
+  }
+  byId("inspector-content").addEventListener("click", event => {
+    const button = event.target.closest("[data-open-domain]");
+    if (button) openDomain(button.dataset.openDomain, button, button.dataset.ownerStage, button.dataset.concept);
+  });
+  for (const button of byId("dialog-stages").querySelectorAll("button")) {
+    button.addEventListener("click", () => {
+      detailStage = button.dataset.modelStage;
+      detailOwner = ownerAt(activeSubdomain, detailStage);
+      renderDomain(activeSubdomain?.key);
+    });
+  }
+  byId("close-domain").addEventListener("click", () => dialog.close());
+  dialog.addEventListener("keydown", event => {
+    if (event.key !== "Tab") return;
+    const items = [...dialog.querySelectorAll("button:not(:disabled),summary")].filter(item => item.getClientRects().length > 0);
+    const first = items[0], last = items[items.length - 1];
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  });
+  dialog.addEventListener("close", () => { if (opener?.isConnected) opener.focus({preventScroll:true}); });
+  const boundaries = [...map.querySelectorAll(".map-boundary")];
+  for (const group of boundaries) {
+    group.setAttribute("role", "button");
+    group.setAttribute("tabindex", "0");
+    group.setAttribute("aria-haspopup", "dialog");
+    group.setAttribute("aria-label", group.dataset.contextName + " 도메인 상세");
+  }
+  function updateDomainIndex() {
+    domainIndex.querySelector('[data-domain="Waiting Room"]').hidden = stage === "early";
+    for (const overlay of map.querySelectorAll("[data-context-early],[data-context-late]")) {
+      overlay.setAttribute("aria-hidden", String(!overlay.hasAttribute("data-context-" + stage)));
+    }
+  }
+  function appendHierarchyText() {
+    const table = element("table");
+    const header = table.createTHead().insertRow();
+    for (const text of ["하위 도메인","1·2단계","3단계","값 객체"]) header.append(element("th","",text));
+    const body = table.createTBody();
+    for (const item of subdomains) {
+      const row = body.insertRow();
+      row.append(element("th","",item.ko),element("td","",ownerAt(item,"early")),
+        element("td","",ownerAt(item,"late")),element("td","",item.vos.map(vo => vo.en).join(", ")));
+    }
+    byId("hierarchy-text").append(table);
+  }
+  function openHierarchyItem(target) {
+    const sub = target.closest("[data-subdomain-key]");
+    if (sub) {
+      const model = subdomains.find(item => item.key === sub.dataset.subdomainKey);
+      const atStage = stage === "all" ? (model.owner === "Waiting Room" ? "late" : "early") : stage;
+      openDomain(ownerAt(model, atStage), sub, atStage, null, model.key);
+      return true;
+    }
+    const domain = target.closest("[data-hierarchy-domain]");
+    if (!domain) return false;
+    openDomain(domain.dataset.hierarchyDomain, domain);
+    return true;
+  }
+  function contextList(names) {
+    const list = element("ul", "context-list");
+    for (const name of names) {
+      const item = element("li");
+      item.append(domainLink(name, name, stage));
+      list.append(item);
+    }
+    return list;
+  }
+  function updatePanel() {
+    const panel = byId("inspector-content");
+    const fragment = document.createDocumentFragment();
+    byId("clear-selection").hidden = mapMode !== "concepts" || !selected;
+    byId("inspector-label").textContent = mapMode === "concepts" && selected ? "선택한 개념" : "모델 안내";
+    if (mapMode === "subdomains") {
+      fragment.append(element("h2", "", "하위 도메인과 값 객체"),
+        element("p", "intro", "위쪽 컨텍스트에서 선을 따라가면 소속 하위 도메인과 값 객체(VO)가 보입니다. 하위 도메인을 누르면 책임과 규칙을 열 수 있습니다."));
+      const detail = section("단계별 소속");
+      detail.append(element("p", "", stage === "early" ? "대기 순서와 입장은 Booking이 담당합니다. 오른쪽으로 뻗은 선이 두 하위 도메인을 연결합니다." :
+        stage === "late" ? "Waiting Room이 대기 순서와 입장을 맡습니다. 예매 건별 입장권 선점은 Booking에 남습니다." :
+        "대기·입장은 1·2단계에는 Booking 소속(점선), 3단계에는 Waiting Room 소속(실선)입니다."));
+      fragment.append(detail);
+    } else if (selected) {
+      const data = concepts[selected];
+      fragment.append(element("p", "term", data.en), element("h2", "", data.ko),
+        element("p", "intro", data.summary));
+      const ownership = section(data.kind === "도메인 개념" ? "소속 컨텍스트" : "모델에서의 역할");
+      if (stage === "all" && data.early !== data.late) {
+        ownership.append(domainLink(data.early, "1·2단계　" + data.early, "early", selected),
+          domainLink(data.late, "3단계　" + data.late, "late", selected));
+      } else {
+        const owner = stage === "late" ? data.late : data.early;
+        ownership.append(domainLink(owner, owner, stage === "late" ? "late" : "early", selected));
+      }
+      const rules = section("관련 규칙");
+      rules.append(rulesList(data.rules));
+      fragment.append(ownership, rules);
+    } else {
+      fragment.append(element("h2", "", stages[stage].title), element("p", "intro", stages[stage].intro));
+      const detail = section(stage === "all" ? "지도 읽는 법" : "컨텍스트 경계");
+      if (stage === "all") {
+        detail.append(rulesList([
+          "화살표의 문구는 두 개념을 잇는 동작이나 조건입니다.",
+          "개념을 선택하면 담당하는 규칙과 단계별 소속을 볼 수 있습니다.",
+          "상단에서 단계를 바꾸면 같은 지도 위에 경계가 나타납니다."
+        ]));
+      } else {
+        detail.append(contextList(contextNames.filter(name => stage === "late" || name !== "Waiting Room")));
+      }
+      fragment.append(detail);
+    }
+    panel.replaceChildren(fragment);
+    byId("example-section").hidden = !example;
+    for (const node of nodes) {
+      const key = node.dataset.node;
+      const isSelected = key === selected;
+      node.setAttribute("aria-pressed", String(isSelected));
+      node.dataset.selected = String(isSelected);
+      node.dataset.exampleFocus = String(example && exampleKeys.has(key));
+    }
+  }
+  function selectConcept(key) {
+    selected = key;
+    updatePanel();
+    byId("announcement").textContent = key ? concepts[key].ko + " 개념 선택" : "개념 선택 해제";
+  }
+  for (const button of stageButtons) {
+    button.addEventListener("click", () => {
+      stage = button.dataset.view;
+      root.dataset.stage = stage;
+      for (const other of stageButtons) other.setAttribute("aria-pressed", String(other === button));
+      updateMapCaption();
+      renderHierarchy();
+      updateDomainIndex();
+      updatePanel();
+      byId("announcement").textContent = stageLabels[stage] + " 보기";
+    });
+  }
+  byId("example-toggle").addEventListener("click", (event) => {
+    example = !example;
+    root.dataset.example = String(example);
+    event.currentTarget.setAttribute("aria-pressed", String(example));
+    updatePanel();
+    byId("announcement").textContent = example ? "사례 선택. 입장권 3장과 결제 자리 1명을 강조합니다." : "사례 해제";
+  });
+  byId("clear-selection").addEventListener("click", () => {
+    const last = nodes.find(node => node.dataset.node === selected);
+    selectConcept(null);
+    last?.focus({preventScroll:true});
+  });
+  map.setAttribute("tabindex", "0");
+  map.setAttribute("role", "group");
+  map.setAttribute("aria-label", "티켓 예매 개념 지도. 탭으로 개념을 선택하고 방향키로 이동할 수 있습니다.");
+  for (const node of nodes) {
+    const data = concepts[node.dataset.node];
+    node.setAttribute("role", "button");
+    node.setAttribute("tabindex", "0");
+    node.setAttribute("aria-label", data.ko + " · " + data.en);
+    node.setAttribute("aria-controls", "inspector-content");
+  }
+
+  const minZoom = 0.5;
+  const maxZoom = 5;
+  const camera = {...home};
+  function paintCamera() {
+    map.setAttribute("viewBox", [camera.x, camera.y, camera.width, camera.height].join(" "));
+    const scale = home.width / camera.width;
+    byId("zoom-value").textContent = Math.round(scale * 100) + "%";
+    byId("zoom-in").disabled = scale >= maxZoom - 0.0001;
+    byId("zoom-out").disabled = scale <= minZoom + 0.0001;
+  }
+  function zoom(factor, anchor) {
+    const scale = Math.min(maxZoom, Math.max(minZoom, home.width / camera.width * factor));
+    const width = home.width / scale;
+    const ratio = width / camera.width;
+    const point = anchor || {x:camera.x + camera.width / 2, y:camera.y + camera.height / 2};
+    camera.x = point.x - (point.x - camera.x) * ratio;
+    camera.y = point.y - (point.y - camera.y) * ratio;
+    camera.width = width;
+    camera.height = home.height / scale;
+    paintCamera();
+  }
+  function fit() {
+    Object.assign(camera, home);
+    paintCamera();
+  }
+  const previousCameras = new Map();
+  function updateMapCaption() {
+    byId("stage-caption").textContent = mapMode === "concepts" ? stages[stage].caption :
+      stageLabels[stage] + " · 컨텍스트와 하위 도메인의 소속 관계";
+  }
+  function applyMapMode(mode) {
+    if (mode !== mapMode) {
+      previousCameras.set(mapMode, {...camera});
+      mapMode = mode;
+      Object.assign(camera, previousCameras.get(mode) || home);
+      paintCamera();
+    }
+    root.dataset.mapMode = mode;
+    for (const button of document.querySelectorAll("button[data-map-mode]")) {
+      button.setAttribute("aria-pressed", String(button.dataset.mapMode === mode));
+    }
+    byId("hierarchy-layer").setAttribute("aria-hidden", String(mode !== "subdomains"));
+    byId("concept-layer").setAttribute("aria-hidden", String(mode !== "concepts"));
+    byId("map-svg-title").textContent = mode === "subdomains" ? "컨텍스트와 하위 도메인의 관계도" : "티켓 예매 개념 관계도";
+    byId("map-svg-desc").textContent = mode === "subdomains" ? "컨텍스트에서 선으로 이어진 하위 도메인을 선택하면 값 객체와 규칙이 열립니다." : "회차부터 대기, 입장, 예매와 결제까지 이어지는 개념을 선택하면 관련 규칙을 볼 수 있습니다.";
+    updateMapCaption();
+    updatePanel();
+  }
+  for (const button of document.querySelectorAll("button[data-map-mode]")) {
+    button.addEventListener("click", () => applyMapMode(button.dataset.mapMode));
+  }
+  byId("zoom-in").addEventListener("click", () => zoom(1.25));
+  byId("zoom-out").addEventListener("click", () => zoom(0.8));
+  byId("fit").addEventListener("click", fit);
+  map.addEventListener("wheel", event => {
+    if (!event.deltaY) return;
+    event.preventDefault();
+    const matrix = map.getScreenCTM();
+    if (!matrix) return;
+    const point = new DOMPoint(event.clientX, event.clientY).matrixTransform(matrix.inverse());
+    const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? map.clientHeight : 1;
+    const delta = Math.max(-180, Math.min(180, event.deltaY * unit));
+    zoom(Math.exp(-delta * 0.002), point);
+  }, {passive:false});
+
+  let drag = null;
+  let ignoreClick = false;
+  map.addEventListener("pointerdown", event => {
+    if (drag || !event.isPrimary || event.button !== 0) return;
+    const matrix = map.getScreenCTM();
+    if (!matrix) return;
+    ignoreClick = false;
+    drag = {id:event.pointerId, x:event.clientX, y:event.clientY, originX:camera.x,
+      originY:camera.y, scale:matrix.a, moved:false};
+  });
+  window.addEventListener("pointermove", event => {
+    if (!drag || drag.id !== event.pointerId) return;
+    const dx = event.clientX - drag.x;
+    const dy = event.clientY - drag.y;
+    if (!drag.moved && Math.hypot(dx, dy) < 4) return;
+    if (!drag.moved) {
+      drag.moved = true;
+      map.setPointerCapture(event.pointerId);
+      map.dataset.dragging = "true";
+    }
+    camera.x = drag.originX - dx / drag.scale;
+    camera.y = drag.originY - dy / drag.scale;
+    paintCamera();
+  });
+  function endDrag(event) {
+    if (!drag || drag.id !== event.pointerId) return;
+    ignoreClick = drag.moved;
+    drag = null;
+    delete map.dataset.dragging;
+    if (map.hasPointerCapture(event.pointerId)) map.releasePointerCapture(event.pointerId);
+  }
+  window.addEventListener("pointerup", endDrag);
+  window.addEventListener("pointercancel", endDrag);
+  map.addEventListener("lostpointercapture", endDrag);
+  window.addEventListener("blur", () => { drag = null; delete map.dataset.dragging; });
+  map.addEventListener("click", event => {
+    if (ignoreClick) { ignoreClick = false; return; }
+    if (mapMode === "subdomains") { openHierarchyItem(event.target); return; }
+    const node = event.target.closest("[data-node]");
+    if (node) selectConcept(node.dataset.node);
+    const boundary = event.target.closest(".map-boundary");
+    if (boundary) openDomain(boundary.dataset.contextName, boundary);
+  });
+  map.addEventListener("keydown", event => {
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    if (mapMode === "subdomains" && (event.key === "Enter" || event.key === " ") && openHierarchyItem(event.target)) {
+      event.preventDefault();
+      return;
+    }
+    const boundary = event.target.closest(".map-boundary");
+    if (boundary && (event.key === "Enter" || event.key === " ")) {
+      event.preventDefault();
+      openDomain(boundary.dataset.contextName, boundary);
+      return;
+    }
+    const node = event.target.closest("[data-node]");
+    if (node && (event.key === "Enter" || event.key === " ")) {
+      event.preventDefault();
+      selectConcept(node.dataset.node);
+      return;
+    }
+    switch (event.key) {
+      case "+": case "=": zoom(1.25); break;
+      case "-": zoom(0.8); break;
+      case "0": fit(); break;
+      case "Escape": selectConcept(null); break;
+      case "ArrowLeft": camera.x -= camera.width * 0.07; paintCamera(); break;
+      case "ArrowRight": camera.x += camera.width * 0.07; paintCamera(); break;
+      case "ArrowUp": camera.y -= camera.height * 0.07; paintCamera(); break;
+      case "ArrowDown": camera.y += camera.height * 0.07; paintCamera(); break;
+      default: return;
+    }
+    event.preventDefault();
+  });
+  appendHierarchyText();
+  renderHierarchy();
+  updateDomainIndex();
+  applyMapMode(mapMode);
+  fit();
+})();
+
+</script>
+</body></html>

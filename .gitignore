@@ -1,0 +1,6 @@
+/doc/local/
+
+.gradle/
+build/
+.idea/
+*.iml
