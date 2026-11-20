@@ -1,0 +1,7 @@
+gradle.beforeProject { project ->
+    def output = project.providers.gradleProperty('loadBuildDir')
+    project.layout.buildDirectory.set(project.layout.projectDirectory.dir(output.get()))
+    project.pluginManager.withPlugin('org.springframework.boot') {
+        project.dependencies.add('runtimeOnly', 'io.micrometer:micrometer-registry-prometheus')
+    }
+}

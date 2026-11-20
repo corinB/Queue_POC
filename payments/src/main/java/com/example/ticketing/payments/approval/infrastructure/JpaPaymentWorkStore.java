@@ -123,9 +123,30 @@ class JpaPaymentWorkStore implements PaymentWorkStore {
             return Optional.empty();
         }
         PaymentReceiptRow row = entityManager.find(PaymentReceiptRow.class, candidates.getFirst());
+        return Optional.of(lease(row, read(row), leaseUntil));
+    }
+
+    @Override
+    @Transactional
+    public Optional<Claim> claimApproval(String orderId, String attemptId, Instant now, Instant leaseUntil) {
+        List<?> candidates = entityManager.createNativeQuery("""
+                select work_key from payment_receipt where work_key = :key and order_id = :order and kind = 'APPROVAL'
+                and ready_at <= :now and (lease_until is null or lease_until <= :now)
+                for update skip locked
+                """, String.class).setParameter("key", PaymentWork.Kind.APPROVAL.key(attemptId))
+                .setParameter("order", orderId).setParameter("now", now).getResultList();
+        if (candidates.isEmpty()) {
+            return Optional.empty();
+        }
+        PaymentReceiptRow row = entityManager.find(PaymentReceiptRow.class, candidates.getFirst());
+        PaymentWork work = read(row);
+        return work.status() == PaymentWork.Status.ACCEPTED ? Optional.of(lease(row, work, leaseUntil)) : Optional.empty();
+    }
+
+    private Claim lease(PaymentReceiptRow row, PaymentWork work, Instant leaseUntil) {
         row.leaseToken = UUID.randomUUID().toString();
         row.leaseUntil = leaseUntil;
-        return Optional.of(new Claim(read(row), row.leaseToken));
+        return new Claim(work, row.leaseToken);
     }
 
     @Override

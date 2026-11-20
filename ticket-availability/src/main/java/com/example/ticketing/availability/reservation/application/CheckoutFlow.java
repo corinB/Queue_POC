@@ -11,16 +11,20 @@ import com.example.ticketing.availability.inventory.domain.vo.SaleTarget;
 import com.example.ticketing.availability.inventory.domain.vo.TicketQuantity;
 import com.example.ticketing.availability.reservation.application.PurchaseRepository.Purchase;
 import com.example.ticketing.availability.reservation.application.PurchaseWork.ApprovalAttempt;
+import com.example.ticketing.availability.reservation.application.PurchaseWork.Contact;
 import com.example.ticketing.availability.reservation.domain.model.CancellationRequest;
 import com.example.ticketing.availability.reservation.domain.model.Reservation;
 import com.example.ticketing.availability.reservation.domain.model.Reservation.ApprovalTransmission;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
 import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -30,6 +34,7 @@ import java.util.UUID;
 @Slf4j
 public class CheckoutFlow implements AdmittedEntryWithdrawal {
     private static final int RECOVERY_BATCH = 64;
+    private static final Duration APPROVAL_CONTACT_LEASE = Duration.ofSeconds(15);
 
     private final ReservationOrders orders;
     private final PurchaseRepository purchases;
@@ -41,6 +46,8 @@ public class CheckoutFlow implements AdmittedEntryWithdrawal {
     private final ApplicationEventPublisher events;
     private final CancellationStockRecovery restoration;
     private final Clock clock;
+    @Value("${ticketing.admission.mode:legacy}")
+    private String admissionMode;
     private int expiryOffset;
     private String recoveryCursor = "";
 
@@ -50,9 +57,14 @@ public class CheckoutFlow implements AdmittedEntryWithdrawal {
             throw PurchaseFailure.invalid("PG 결제 키가 필요합니다");
         }
         orders.owned(id, buyer);
-        ApprovalAttempt attempt = purchases.update(id, purchase -> createAttempt(purchase, key, pgPaymentKey));
-        tryAdvance(id);
-        return attempt(id, buyer, attempt.attemptId());
+        var start = purchases.update(id, purchase -> {
+            ApprovalAttempt attempt = createAttempt(purchase, key, pgPaymentKey);
+            ApprovalContact contact = "split".equals(admissionMode) && "READY".equals(attempt.status())
+                    ? claimContact(purchase, attempt.attemptId()) : null;
+            return new PaymentStart(attempt.attemptId(), contact);
+        });
+        tryAdvance(id, start.contact());
+        return attempt(id, buyer, start.attemptId());
     }
 
     private ApprovalAttempt createAttempt(Purchase purchase, String key, String pgPaymentKey) {
@@ -119,6 +131,17 @@ public class CheckoutFlow implements AdmittedEntryWithdrawal {
 
     @Scheduled(fixedDelayString = "${ticketing.recovery.delay-ms:1000}")
     void recover() {
+        if (!"split".equals(admissionMode)) {
+            recoverLegacyAdmissions();
+        }
+        List<String> due = purchases.due(clock.instant(), recoveryCursor, RECOVERY_BATCH);
+        recoveryCursor = due.size() < RECOVERY_BATCH ? "" : due.getLast();
+        for (String id : due) {
+            tryAdvance(id);
+        }
+    }
+
+    private void recoverLegacyAdmissions() {
         List<AdmittedEntry> expired = admissions.findExpired(clock.instant(), expiryOffset, RECOVERY_BATCH);
         expiryOffset = expired.size() < RECOVERY_BATCH ? 0 : expiryOffset + expired.size();
         for (AdmittedEntry entry : expired) {
@@ -129,29 +152,32 @@ public class CheckoutFlow implements AdmittedEntryWithdrawal {
                 log.debug("Could not recover admission {}", entry.entryId(), failure);
             }
         }
-        List<String> due = purchases.due(clock.instant(), recoveryCursor, RECOVERY_BATCH);
-        recoveryCursor = due.size() < RECOVERY_BATCH ? "" : due.getLast();
-        for (String id : due) {
-            tryAdvance(id);
-        }
     }
 
     private void tryAdvance(String id) {
+        tryAdvance(id, null);
+    }
+
+    private void tryAdvance(String id, ApprovalContact contact) {
         try {
-            advance(id);
+            advance(id, contact);
         } catch (RuntimeException failure) {
             log.debug("Purchase {} has unfinished work", id, failure);
         }
     }
 
-    private void advance(String id) {
+    private void advance(String id, ApprovalContact contact) {
         resolvePendingHold(id);
         applyTermination(id);
         Purchase loaded = read(id);
         Reservation reservation = loaded.reservation();
         if (reservation.hold().isPresent() && unresolved(loaded.work().activeAttempt())
                 && reservation.approval().isEmpty()) {
-            resumeApproval(loaded);
+            if ("split".equals(admissionMode)) {
+                resumeSplitApproval(loaded, contact);
+            } else {
+                resumeApproval(loaded);
+            }
         }
         applyTermination(id);
         settlePurchase(id);
@@ -211,21 +237,105 @@ public class CheckoutFlow implements AdmittedEntryWithdrawal {
             }
             return;
         }
-        var reply = result.orElseThrow();
+        applyApprovalReply(purchase, result.orElseThrow(), null);
+    }
+
+    private void resumeSplitApproval(Purchase purchase, ApprovalContact claimed) {
+        String id = purchase.reservation().reservationId();
+        String attemptId = purchase.work().activeAttempt().attemptId();
+        ApprovalContact contact = claimed == null
+                ? purchases.update(id, current -> claimContact(current, attemptId))
+                : claimed;
+        if (contact == null) {
+            return;
+        }
+        try {
+            Purchase current = read(id);
+            if (!ownsContact(current, contact)) {
+                return;
+            }
+            Reservation reservation = current.reservation();
+            requireApplied(inventory.protect(reservation.hold().orElseThrow().holdId(), holdTarget(reservation),
+                    contact.attemptId()));
+            var result = contact.first()
+                    ? submitSplitApproval(read(id), contact)
+                    : payments.approval(reservation.orderId(), contact.attemptId());
+            if (!contact.first() && result.isEmpty()) {
+                result = submitSplitApproval(read(id), contact);
+            }
+            result.ifPresent(reply -> applyApprovalReply(current, reply, contact));
+        } finally {
+            purchases.update(id, current -> {
+                if (ownsContact(current, contact)) {
+                    String key = current.work().activeAttemptId();
+                    current.work().attempts().put(key, current.work().activeAttempt().withContact(null));
+                }
+                return null;
+            });
+        }
+    }
+
+    private Optional<PurchasePayments.ApprovalResult> submitSplitApproval(Purchase purchase, ApprovalContact contact) {
+        if (!ownsContact(purchase, contact) || !clock.instant().isBefore(contact.lease().expiresAt())) {
+            return Optional.empty();
+        }
+        Reservation reservation = purchase.reservation();
+        var input = new PurchasePayments.ApprovalInput(purchase.work().activeAttempt().pgPaymentKey(),
+                reservation.orderTotal().orElseThrow().won(), reservation.purchaseDeadline().value(),
+                purchase.work().abandonmentRequested());
+        return payments.submitAndReadApproval(reservation.orderId(), contact.attemptId(), input);
+    }
+
+    private ApprovalContact claimContact(Purchase purchase, String attemptId) {
+        if (!sameUnresolvedAttempt(purchase, attemptId)) {
+            return null;
+        }
+        ApprovalAttempt active = purchase.work().activeAttempt();
+        Instant now = clock.instant();
+        if (active.contact() != null && now.isBefore(active.contact().expiresAt())) {
+            return null;
+        }
+        boolean first = "READY".equals(active.status());
+        if (first && (purchase.work().abandonmentRequested()
+                || purchase.reservation().purchaseDeadline().hasElapsedAt(now))) {
+            return null;
+        }
+        var lease = new Contact(UUID.randomUUID().toString(), now.plus(APPROVAL_CONTACT_LEASE));
+        ApprovalAttempt accepted = first ? active.update("ACCEPTED", null) : active;
+        purchase.work().attempts().put(purchase.work().activeAttemptId(), accepted.withContact(lease));
+        return new ApprovalContact(attemptId, lease, first);
+    }
+
+    private static boolean ownsContact(Purchase purchase, ApprovalContact contact) {
+        ApprovalAttempt active = purchase.work().activeAttempt();
+        return active != null && contact.attemptId().equals(active.attemptId())
+                && contact.lease().equals(active.contact());
+    }
+
+    private void applyApprovalReply(Purchase purchase, PurchasePayments.ApprovalResult reply, ApprovalContact contact) {
+        var reservation = purchase.reservation();
+        var attempt = purchase.work().activeAttempt();
         if (!reservation.orderId().equals(reply.orderId()) || !attempt.attemptId().equals(reply.attemptId())
                 || !attempt.pgPaymentKey().equals(reply.pgPaymentKey())
                 || reservation.orderTotal().orElseThrow().won() != reply.amountInWon()) {
             throw new IllegalStateException("결제 응답이 현재 시도와 일치하지 않습니다");
         }
-        if ("NOT_SENT".equals(reply.status())) {
-            requireApplied(inventory.unprotect(holdId, target, attempt.attemptId()));
+        boolean decided = "APPROVED".equals(reply.status()) || "DECLINED".equals(reply.status());
+        if (contact != null && decided && (reply.firstSentAt() == null
+                || !reply.firstSentAt().isBefore(reservation.purchaseDeadline().value()))) {
+            throw new IllegalStateException("결제 응답에 기한 내 최초 전송 근거가 없습니다");
         }
-        purchases.update(id, current -> {
+        if ("NOT_SENT".equals(reply.status())) {
+            requireApplied(inventory.unprotect(reservation.hold().orElseThrow().holdId(), holdTarget(reservation),
+                    attempt.attemptId()));
+        }
+        purchases.update(reservation.reservationId(), current -> {
             ApprovalAttempt active = current.work().activeAttempt();
-            if (active == null || !active.attemptId().equals(attempt.attemptId()) || !unresolved(active)) {
+            if (!sameUnresolvedAttempt(current, attempt.attemptId())
+                    || (contact != null && !ownsContact(current, contact))) {
                 return null;
             }
-            if ("APPROVED".equals(reply.status()) || "DECLINED".equals(reply.status())) {
+            if (decided) {
                 var approval = new Reservation.ApprovalEvidence(reply.orderId(), saleEvidence(current.reservation()),
                         current.reservation().orderTotal().orElseThrow(), Reservation.ApprovalOutcome.valueOf(reply.status()));
                 requireApplied(current.reservation().recordApproval(approval));
@@ -233,6 +343,12 @@ public class CheckoutFlow implements AdmittedEntryWithdrawal {
             current.work().attempts().put(current.work().activeAttemptId(), active.update(reply.status(), reply.firstSentAt()));
             return null;
         });
+    }
+
+    private record PaymentStart(String attemptId, ApprovalContact contact) {
+    }
+
+    private record ApprovalContact(String attemptId, Contact lease, boolean first) {
     }
 
     private boolean claimDispatch(String id, String attemptId) {
@@ -273,7 +389,7 @@ public class CheckoutFlow implements AdmittedEntryWithdrawal {
             requireApplied(released);
             purchases.update(id, current -> current.reservation().confirmHoldReleased(evidence));
         });
-        if (reservation.checkoutFinishPending()) {
+        if (reservation.checkoutFinishPending() && !"split".equals(admissionMode)) {
             requireApplied(settlement.finish(reservation.entryId(), read(id).buyerId(), reservation.screeningId()));
             purchases.update(id, current -> current.reservation().confirmCheckoutFinished(reservation.entryId(),
                     reservation.screeningId()));

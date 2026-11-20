@@ -6,6 +6,8 @@ import java.util.Optional;
 public interface PurchasePayments {
     void submitApproval(String orderId, String attemptId, ApprovalInput input);
 
+    Optional<ApprovalResult> submitAndReadApproval(String orderId, String attemptId, ApprovalInput input);
+
     Optional<ApprovalResult> approval(String orderId, String attemptId);
 
     void submitRefund(String orderId, String refundId, RefundInput input);

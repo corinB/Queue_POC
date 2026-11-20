@@ -1,0 +1,10 @@
+apiVersion: 1
+providers:
+  - name: ticketing-load
+    type: file
+    folder: Ticketing load experiment
+    updateIntervalSeconds: 30
+    disableDeletion: true
+    allowUiUpdates: false
+    options:
+      path: /var/lib/grafana/dashboards

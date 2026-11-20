@@ -52,9 +52,22 @@ public record PurchaseWork(Map<String, SelectionReceipt> selections, Map<String,
         }
     }
 
-    public record ApprovalAttempt(String attemptId, String pgPaymentKey, String status, Instant firstSentAt) {
-        public ApprovalAttempt update(String nextStatus, Instant sentAt) {
-            return new ApprovalAttempt(attemptId, pgPaymentKey, nextStatus, sentAt == null ? firstSentAt : sentAt);
+    public record ApprovalAttempt(String attemptId, String pgPaymentKey, String status, Instant firstSentAt,
+                                  Contact contact) {
+        public ApprovalAttempt(String attemptId, String pgPaymentKey, String status, Instant firstSentAt) {
+            this(attemptId, pgPaymentKey, status, firstSentAt, null);
         }
+
+        public ApprovalAttempt update(String nextStatus, Instant sentAt) {
+            return new ApprovalAttempt(attemptId, pgPaymentKey, nextStatus, sentAt == null ? firstSentAt : sentAt,
+                    contact);
+        }
+
+        public ApprovalAttempt withContact(Contact next) {
+            return new ApprovalAttempt(attemptId, pgPaymentKey, status, firstSentAt, next);
+        }
+    }
+
+    public record Contact(String token, Instant expiresAt) {
     }
 }

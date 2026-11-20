@@ -25,17 +25,24 @@ public class PaymentWorker {
     @Scheduled(fixedDelayString = "${payments.work.interval-ms:100}")
     public void runOnce() {
         Instant now = clock.instant();
-        store.claim(now, now.plus(settings.leaseDuration())).ifPresent(claim -> {
-            try {
-                if (claim.work().status() == ACCEPTED) {
-                    start(claim);
-                } else {
-                    recover(claim);
-                }
-            } finally {
-                store.release(claim, clock.instant().plus(settings.recoveryDelay()));
+        store.claim(now, now.plus(settings.leaseDuration())).ifPresent(this::process);
+    }
+
+    public void tryStartApproval(String orderId, String attemptId) {
+        Instant now = clock.instant();
+        store.claimApproval(orderId, attemptId, now, now.plus(settings.leaseDuration())).ifPresent(this::process);
+    }
+
+    private void process(PaymentWorkStore.Claim claim) {
+        try {
+            if (claim.work().status() == ACCEPTED) {
+                start(claim);
+            } else {
+                recover(claim);
             }
-        });
+        } finally {
+            store.release(claim, clock.instant().plus(settings.recoveryDelay()));
+        }
     }
 
     private void start(PaymentWorkStore.Claim claim) {

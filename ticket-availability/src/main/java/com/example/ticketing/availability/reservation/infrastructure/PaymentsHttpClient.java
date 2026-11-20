@@ -50,6 +50,29 @@ class PaymentsHttpClient implements PurchasePayments {
     }
 
     @Override
+    public Optional<ApprovalResult> submitAndReadApproval(String orderId, String attemptId, ApprovalInput input) {
+        try {
+            var response = mutations.executeSupplier(() -> client.put()
+                    .uri(WORK_PATH, orderId, "approval-attempts", attemptId)
+                    .contentType(MediaType.APPLICATION_JSON).accept(MediaType.APPLICATION_JSON).body(input)
+                    .retrieve().toEntity(ApprovalResult.class));
+            if (response.getStatusCode().value() == 202) {
+                return Optional.empty();
+            }
+            if (response.getStatusCode().value() != 200 || response.getBody() == null) {
+                throw PurchaseFailure.unavailable();
+            }
+            var result = response.getBody();
+            return switch (result.status()) {
+                case "APPROVED", "DECLINED", "NOT_SENT" -> Optional.of(result);
+                default -> Optional.empty();
+            };
+        } catch (RestClientException | CallNotPermittedException failure) {
+            throw PurchaseFailure.unavailable();
+        }
+    }
+
+    @Override
     public Optional<ApprovalResult> approval(String orderId, String attemptId) {
         return lookup(orderId, "approval-attempts", attemptId, ApprovalResult.class);
     }

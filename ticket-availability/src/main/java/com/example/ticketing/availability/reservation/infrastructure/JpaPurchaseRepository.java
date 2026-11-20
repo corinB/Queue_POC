@@ -1,6 +1,12 @@
 package com.example.ticketing.availability.reservation.infrastructure;
 
 import com.example.ticketing.availability.admission.application.AdmittedEntry;
+import com.example.ticketing.availability.inventory.domain.vo.SaleTarget;
+import com.example.ticketing.availability.inventory.domain.vo.TicketQuantity;
+import com.example.ticketing.availability.inventory.infrastructure.JpaTicketStockStore;
+import com.example.ticketing.availability.reservation.application.CheckoutReleaseWork;
+import com.example.ticketing.availability.reservation.application.CheckoutReleaseWork.Outcome;
+import com.example.ticketing.availability.reservation.application.CheckoutReleaseWorkStore;
 import com.example.ticketing.availability.reservation.application.PurchaseRepository;
 import com.example.ticketing.availability.reservation.application.PurchaseWork;
 import com.example.ticketing.availability.reservation.domain.model.CancellationRequest;
@@ -11,16 +17,19 @@ import jakarta.persistence.EntityManager;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 import jakarta.persistence.Version;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.ObjectMapper;
 
+import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.function.Function;
 
 @Repository
@@ -28,11 +37,21 @@ class JpaPurchaseRepository implements PurchaseRepository {
     private final EntityManager entityManager;
     private final JdbcTemplate jdbc;
     private final ObjectMapper json;
+    private final CheckoutReleaseWorkStore releases;
+    private final JpaTicketStockStore stock;
+    private final Clock clock;
+    private final boolean splitAdmission;
 
-    JpaPurchaseRepository(EntityManager entityManager, JdbcTemplate jdbc, ObjectMapper json) {
+    JpaPurchaseRepository(EntityManager entityManager, JdbcTemplate jdbc, ObjectMapper json,
+                          CheckoutReleaseWorkStore releases, JpaTicketStockStore stock, Clock clock,
+                          @Value("${ticketing.admission.mode:legacy}") String admissionMode) {
         this.entityManager = entityManager;
         this.jdbc = jdbc;
         this.json = json;
+        this.releases = releases;
+        this.stock = stock;
+        this.clock = clock;
+        this.splitAdmission = "split".equals(admissionMode);
     }
 
     @Transactional(readOnly = true)
@@ -65,9 +84,11 @@ class JpaPurchaseRepository implements PurchaseRepository {
         }
         Purchase purchase = decode(row);
         T result = command.apply(purchase);
-        row.state = json.writeValueAsString(purchase.reservation().snapshot());
+        var state = purchase.reservation().snapshot();
+        boolean releaseTracked = splitAdmission && recordRelease(purchase, state);
+        row.state = json.writeValueAsString(state);
         row.work = json.writeValueAsString(purchase.work());
-        row.pending = needsWork(purchase);
+        row.pending = needsWork(purchase, releaseTracked);
         row.actionable = row.pending && actionable(purchase);
         entityManager.flush();
         return result;
@@ -111,13 +132,51 @@ class JpaPurchaseRepository implements PurchaseRepository {
                 json.readValue(row.work, PurchaseWork.class));
     }
 
-    private boolean needsWork(Purchase purchase) {
+    private boolean recordRelease(Purchase purchase, Reservation.Snapshot state) {
+        if (!purchase.reservation().checkoutFinishPending()) {
+            return false;
+        }
+        Outcome outcome = switch (state.status()) {
+            case CONFIRMED -> Outcome.SOLD;
+            case DECLINED -> Outcome.DECLINED;
+            case EXPIRED -> Outcome.EXPIRED;
+            case ABANDONED -> Outcome.ABANDONED;
+            default -> null;
+        };
+        if (outcome == null || !hasSplitAdmission(state, purchase.buyerId())) {
+            return false;
+        }
+        if (outcome == Outcome.SOLD) {
+            var hold = state.hold();
+            var sale = new SaleTarget(hold.holdId(), state.screeningId(), state.reservationId(),
+                    new TicketQuantity(hold.quantity()));
+            if (stock.findReceipt(hold.holdId()).filter(receipt -> receipt.target().equals(sale)).isEmpty()) {
+                throw new IllegalStateException("정원 반환 근거의 원래 판매를 찾을 수 없습니다");
+            }
+        }
+        releases.record(new CheckoutReleaseWork(state.entryId(), state.screeningId(), purchase.buyerId(),
+                state.reservationId(), state.orderId(), outcome, clock.instant(), UUID.randomUUID().toString()));
+        return true;
+    }
+
+    private boolean hasSplitAdmission(Reservation.Snapshot state, String buyerId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS (
+                    SELECT 1 FROM admission_preparation
+                    WHERE entry_id = ? AND screening_id = ? AND buyer_id = ? AND reservation_id = ?
+                        AND status = 'ADMITTED'
+                )
+                """, Boolean.class, state.entryId(), state.screeningId(), buyerId, state.reservationId()));
+    }
+
+    private boolean needsWork(Purchase purchase, boolean releaseTracked) {
         Reservation reservation = purchase.reservation();
+        boolean checkoutPending = reservation.checkoutFinishPending() && !releaseTracked;
         return switch (reservation.status()) {
             case QUANTITY_UNSELECTED, QUANTITY_SELECTED, FULLY_HELD, AWAITING_APPROVAL_OUTCOME -> true;
-            case ABANDONED, EXPIRED, DECLINED -> reservation.checkoutFinishPending()
+            case ABANDONED, EXPIRED, DECLINED -> checkoutPending
                     || reservation.holdToRelease().isPresent();
-            case CONFIRMED -> reservation.issuedQuantity() == 0 || reservation.checkoutFinishPending()
+            case CONFIRMED -> reservation.issuedQuantity() == 0 || checkoutPending
                     || reservation.holdToConsume().isPresent() || reservation.currentCancellation()
                     .filter(cancel -> cancel.status() != CancellationRequest.Status.DECLINED).isPresent();
             case CANCELLED -> purchase.work().restorationPending() || reservation.saleToRestore().isPresent();

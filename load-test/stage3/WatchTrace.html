@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'">
+<title>3단계 진단 로그</title>
+<style>
+    :root { color-scheme: dark; background: #101d2a; color: #eaf1f8; font: 15px/1.55 system-ui, sans-serif; }
+    body { margin: 0; }
+    main { max-width: 1360px; margin: auto; padding: clamp(1rem, 4vw, 3rem); }
+    header { display: flex; justify-content: space-between; gap: 1rem; align-items: center; }
+    h1 { margin: 0; font-size: clamp(1.6rem, 4vw, 2.4rem); }
+    p { margin: .3rem 0; color: #b9cbdc; }
+    .toolbar { border-block: 1px solid #39546e; padding: .85rem 0; display: flex; flex-wrap: wrap; gap: .7rem; margin: 1.2rem 0 .7rem; }
+    input, select, button { border: 1px solid #54738e; min-height: 2.4rem; border-radius: .35rem; background: #192d40; color: inherit; font: inherit; padding: 0 .6rem; }
+    input { flex: 1 1 15rem; }
+    button { cursor: pointer; min-width: 6.5rem; }
+    :focus-visible { outline: 2px solid #81d2e7; outline-offset: 3px; }
+    .activity { margin: 1rem 0; }
+    .activity figcaption { display: flex; justify-content: space-between; gap: .5rem; color: #b9cbdc; }
+    .timeline { display: grid; grid-template-columns: repeat(32, 1fr); align-items: end; gap: .25rem; height: 3.3rem; border-bottom: 1px solid #54738e; margin: .35rem 0; }
+    .timeline span { display: block; background: #72c9d9; min-height: 2px; }
+    .table-scroll { overflow: auto; }
+    table { border-collapse: collapse; width: 100%; text-align: left; background: #17293b; }
+    th, td { border-bottom: 1px solid #304b65; padding: .55rem .8rem; }
+    thead { background: #223b52; }
+    .clock { white-space: nowrap; font-variant-numeric: tabular-nums; }
+    .source { color: #8bdce8; }
+    .source[data-name="k6"] { color: #f6c98f; }
+    code { font-size: .92rem; overflow-wrap: anywhere; }
+    @media (max-width: 660px) { th, td { padding: .4rem; } header { align-items: flex-start; } }
+</style>
+<main>
+    <header>
+        <div><h1>3단계 진단 로그</h1><p id="run"></p></div>
+        <button type="button" id="toggle">일시 정지</button>
+    </header>
+    <div class="toolbar" aria-label="로그 필터">
+        <input id="search" type="search" aria-label="내용 검색" placeholder="내용 검색">
+        <select id="source" aria-label="출처"><option value="">모든 출처</option><option>nginx</option><option>k6</option></select>
+        <select id="kind" aria-label="이벤트 종류"><option value="">모든 이벤트</option></select>
+        <select id="range" aria-label="최신 로그 시각 기준 범위">
+            <option value="0">전체 시간</option><option value="30">마지막 30초</option><option value="60">마지막 1분</option><option value="300">마지막 5분</option>
+        </select>
+    </div>
+    <p id="status" role="status">로그를 기다리는 중입니다.</p>
+    <figure class="activity">
+        <figcaption><span>표시 구간의 이벤트 분포</span><span>모든 시각 UTC</span></figcaption>
+        <div class="timeline" id="timeline" aria-hidden="true"></div>
+    </figure>
+    <div class="table-scroll">
+        <table>
+            <thead><tr><th scope="col">시각</th><th scope="col">출처</th><th scope="col">이벤트</th><th scope="col">내용</th></tr></thead>
+            <tbody id="events"></tbody>
+        </table>
+    </div>
+</main>
+<script>
+    const byId = id => document.getElementById(id);
+    const source = byId('source');
+    const kind = byId('kind');
+    const range = byId('range');
+    const search = byId('search');
+    const toggle = byId('toggle');
+    const timeline = byId('timeline');
+    const events = byId('events');
+    let state = { entries: [], nginxMode: 'missing' };
+    let paused = false;
+    let refreshing = false;
+    let failure = false;
+
+    function render() {
+        const latest = Date.parse(state.entries[0]?.time);
+        const earliest = Number(range.value) ? latest - Number(range.value) * 1000 : -Infinity;
+        const term = search.value.trim().toLowerCase();
+        const visible = state.entries.filter(entry => (!source.value || entry.source === source.value) &&
+            (!kind.value || entry.type === kind.value) && Date.parse(entry.time) >= earliest &&
+            (entry.type + ' ' + entry.message).toLowerCase().includes(term));
+        const origin = { stream: 'Nginx 수집 로그', snapshot: 'Nginx 보존 스냅샷', missing: 'Nginx 로그 대기 중' };
+        byId('run').textContent = state.runId ?? '';
+        byId('status').textContent = failure ? '로그를 읽지 못했습니다. 다음 갱신에서 다시 시도합니다.'
+            : visible.length + '건 / 최근 ' + state.entries.length + '건 · ' + origin[state.nginxMode] + (paused ? ' · 일시 정지' : '');
+        const bars = new Array(32).fill(0);
+        const first = Date.parse(visible.at(-1)?.time);
+        const last = Date.parse(visible[0]?.time);
+        for (const entry of visible) {
+            const index = Math.min(31, Math.floor((Date.parse(entry.time) - first) * 32 / Math.max(1, last - first)));
+            bars[index]++;
+        }
+        timeline.replaceChildren(...bars.map(count => {
+            const bar = document.createElement('span');
+            bar.style.height = (count * 100 / Math.max(1, ...bars)) + '%';
+            return bar;
+        }));
+        events.replaceChildren(...visible.map(entry => {
+            const row = document.createElement('tr');
+            row.insertCell().textContent = entry.time.replace('T', ' ').replace(/Z$/, '');
+            row.cells[0].className = 'clock';
+            const peer = row.insertCell();
+            peer.textContent = entry.source;
+            peer.className = 'source';
+            peer.dataset.name = entry.source;
+            row.insertCell().textContent = entry.type;
+            const summary = document.createElement('code');
+            summary.textContent = entry.message;
+            row.insertCell().append(summary);
+            return row;
+        }));
+    }
+
+    async function refresh() {
+        if (paused || refreshing) return;
+        refreshing = true;
+        try {
+            const response = await fetch('/api/trace');
+            if (!response.ok) throw new Error('trace fetch failed');
+            const next = await response.json();
+            if (paused) return;
+            state = next;
+            const current = kind.value;
+            const types = new Set(state.entries.map(entry => entry.type));
+            if (current) types.add(current);
+            kind.replaceChildren(new Option('모든 이벤트', ''), ...[...types].sort().map(type => new Option(type, type)));
+            kind.value = current;
+            failure = false;
+        } catch {
+            failure = true;
+        } finally {
+            refreshing = false;
+            render();
+        }
+    }
+
+    for (const element of [search, source, kind, range]) element.addEventListener('input', render);
+    toggle.addEventListener('click', () => {
+        paused = !paused;
+        toggle.textContent = paused ? '갱신 재개' : '일시 정지';
+        render();
+        if (!paused) refresh();
+    });
+    refresh();
+    setInterval(refresh, 1500);
+</script>
+</html>

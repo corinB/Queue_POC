@@ -2,6 +2,8 @@ package com.example.ticketing.payments.approval.presentation;
 
 import com.example.ticketing.payments.approval.application.PaymentWork;
 import com.example.ticketing.payments.approval.application.PaymentWorkStore;
+import com.example.ticketing.payments.approval.application.PaymentWorker;
+import org.springframework.beans.factory.annotation.Value;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
@@ -40,11 +42,16 @@ public class PaymentController {
     private static final String APPROVAL_PATH = INTERNAL + "/approval-attempts/{attemptId}";
     private static final String REFUND_PATH = INTERNAL + "/refunds/{refundId}";
     private final PaymentWorkStore store;
+    private final PaymentWorker worker;
     private final Clock clock;
+    private final boolean inlineApproval;
 
-    public PaymentController(PaymentWorkStore store, Clock clock) {
+    public PaymentController(PaymentWorkStore store, PaymentWorker worker, Clock clock,
+                             @Value("${payments.approval.mode:legacy}") String approvalMode) {
         this.store = store;
+        this.worker = worker;
         this.clock = clock;
+        this.inlineApproval = "inline".equals(approvalMode);
     }
 
     @PutMapping(APPROVAL_PATH)
@@ -53,7 +60,19 @@ public class PaymentController {
         Instant now = clock.instant();
         var request = new PaymentWork.Request(APPROVAL, orderId, attemptId, input.pgPaymentKey(), input.amountInWon(),
                 now, Instant.parse(input.purchaseDeadline()));
-        var accepted = store.accept(request, now, Boolean.TRUE.equals(input.stopIfAbsent()));
+        boolean stopIfAbsent = Boolean.TRUE.equals(input.stopIfAbsent());
+        var accepted = store.accept(request, now, stopIfAbsent);
+        if (inlineApproval) {
+            PaymentWork work = accepted.work();
+            if (!stopIfAbsent && work.status() == PaymentWork.Status.ACCEPTED) {
+                worker.tryStartApproval(orderId, attemptId);
+            }
+            if (!work.status().isFinal()) {
+                work = store.find(APPROVAL, orderId, attemptId).orElseThrow(PaymentWorkStore.NotFound::new);
+            }
+            return work.status().isFinal() ? ResponseEntity.ok(view(work))
+                    : ResponseEntity.accepted().location(location(APPROVAL_PATH, orderId, attemptId)).body(view(work));
+        }
         return accepted.created() && !accepted.work().status().isFinal()
                 ? ResponseEntity.accepted().location(location(APPROVAL_PATH, orderId, attemptId)).body(view(accepted.work()))
                 : ResponseEntity.ok(view(accepted.work()));

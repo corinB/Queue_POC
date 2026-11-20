@@ -1,0 +1,7 @@
+services:
+  nginx:
+    volumes: !override
+      - ./nginx/stage3.conf:/etc/nginx/conf.d/default.conf:ro
+  prometheus:
+    volumes:
+      - ./prometheus/prometheus.stage3.yml:/etc/prometheus/prometheus.yml:ro

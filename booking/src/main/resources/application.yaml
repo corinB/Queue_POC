@@ -1,0 +1,26 @@
+spring:
+  application:
+    name: booking
+  jackson:
+    default-property-inclusion: non_null
+  data:
+    redis:
+      host: ${TICKETING_REDIS_HOST:127.0.0.1}
+      port: ${TICKETING_REDIS_PORT:6379}
+      timeout: 2s
+  kafka:
+    bootstrap-servers: ${TICKETING_KAFKA_BOOTSTRAP_SERVERS:127.0.0.1:9092}
+    consumer:
+      enable-auto-commit: false
+      auto-offset-reset: earliest
+    listener:
+      ack-mode: manual_immediate
+
+ticket:
+  availability:
+    base-url: ${TICKETING_AVAILABILITY_URL:http://127.0.0.1:8081}
+    connect-timeout: 250ms
+    read-timeout: 500ms
+
+server:
+  port: ${SERVER_PORT:8085}

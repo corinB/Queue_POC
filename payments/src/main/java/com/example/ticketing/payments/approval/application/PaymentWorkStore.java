@@ -16,6 +16,8 @@ public interface PaymentWorkStore {
 
     Optional<Claim> claim(Instant now, Instant leaseUntil);
 
+    Optional<Claim> claimApproval(String orderId, String attemptId, Instant now, Instant leaseUntil);
+
     Optional<PaymentWork> change(Claim claim, BiFunction<Payment, PaymentWork, PaymentWork> update);
 
     void release(Claim claim, Instant nextCheckAt);

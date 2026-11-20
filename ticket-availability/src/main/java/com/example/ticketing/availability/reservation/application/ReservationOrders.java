@@ -13,6 +13,7 @@ import com.example.ticketing.availability.reservation.domain.model.Reservation;
 import com.example.ticketing.availability.reservation.domain.vo.OrderTotal;
 import com.example.ticketing.availability.reservation.domain.vo.TicketSelection;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.time.Clock;
@@ -26,6 +27,8 @@ public class ReservationOrders {
     private final StockInventory inventory;
     private final TicketStockSales sales;
     private final Clock clock;
+    @Value("${ticketing.admission.mode:legacy}")
+    private String admissionMode;
 
     public Purchase owned(String id, String buyer) {
         requireBuyer(buyer);
@@ -33,6 +36,9 @@ public class ReservationOrders {
         if (existing != null) {
             requireOwner(buyer, existing.buyerId());
             return existing;
+        }
+        if ("split".equals(admissionMode)) {
+            throw PurchaseFailure.missing();
         }
         AdmittedEntry entry = admissions.findAdmittedEntry(id).orElseThrow(PurchaseFailure::missing);
         requireOwner(buyer, entry.buyerId());

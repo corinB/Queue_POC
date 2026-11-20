@@ -1,0 +1,245 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: booking
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: booking
+  template:
+    metadata:
+      labels:
+        app: booking
+    spec:
+      containers:
+        - name: booking
+          image: ticketing-k3s-stage3:20261210
+          imagePullPolicy: Never
+          args:
+            - -Xms32m
+            - -Xmx128m
+            - -jar
+            - /app/booking.jar
+            - --server.address=0.0.0.0
+            - --server.port=8080
+            - --management.endpoints.web.exposure.include=health,prometheus
+            - --management.metrics.distribution.percentiles-histogram.http.server.requests=true
+            - --ticketing.admission.checkout-capacity=10
+          env:
+            - name: TICKETING_REDIS_HOST
+              value: redis
+            - name: TICKETING_KAFKA_BOOTSTRAP_SERVERS
+              value: kafka:9092
+            - name: TICKETING_AVAILABILITY_URL
+              value: http://ticket-availability:8080
+          ports:
+            - name: http
+              containerPort: 8080
+          resources:
+            requests:
+              cpu: 100m
+          readinessProbe:
+            httpGet:
+              path: /actuator/health
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 3
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: booking
+spec:
+  selector:
+    app: booking
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ticket-availability
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: ticket-availability
+  template:
+    metadata:
+      labels:
+        app: ticket-availability
+    spec:
+      containers:
+        - name: ticket-availability
+          image: ticketing-k3s-stage3:20261210
+          imagePullPolicy: Never
+          args:
+            - -Xms64m
+            - -Xmx512m
+            - -jar
+            - /app/ticket-availability.jar
+            - --server.address=0.0.0.0
+            - --server.port=8080
+            - --management.endpoints.web.exposure.include=health,prometheus
+            - --management.metrics.distribution.percentiles-histogram.http.server.requests=true
+            - --spring.datasource.hikari.maximum-pool-size=10
+            - --ticketing.admission.mode=split
+            - --ticketing.admission.checkout-capacity=10
+            - --ticketing.checkout-release.notify-enabled=true
+          env:
+            - name: TICKETING_DB_URL
+              value: jdbc:postgresql://postgres:5432/ticket_availability
+            - name: TICKETING_POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: ticketing-db
+                  key: password
+            - name: TICKETING_REDIS_HOST
+              value: redis
+            - name: TICKETING_KAFKA_BOOTSTRAP_SERVERS
+              value: kafka:9092
+            - name: TICKETING_PAYMENTS_URL
+              value: http://payments:8080
+          ports:
+            - name: http
+              containerPort: 8080
+          resources:
+            requests:
+              cpu: 100m
+          readinessProbe:
+            httpGet:
+              path: /actuator/health
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 3
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ticket-availability
+spec:
+  selector:
+    app: ticket-availability
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: payments
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: payments
+  template:
+    metadata:
+      labels:
+        app: payments
+    spec:
+      containers:
+        - name: payments
+          image: ticketing-k3s-stage3:20261210
+          imagePullPolicy: Never
+          args:
+            - -Xms128m
+            - -Xmx512m
+            - -jar
+            - /app/payments.jar
+            - --server.address=0.0.0.0
+            - --server.port=8080
+            - --management.endpoints.web.exposure.include=health,prometheus
+            - --management.metrics.distribution.percentiles-histogram.http.server.requests=true
+            - --spring.datasource.hikari.maximum-pool-size=10
+            - --payments.approval.mode=inline
+          env:
+            - name: PAYMENTS_DATASOURCE_URL
+              value: jdbc:postgresql://postgres:5432/payments
+            - name: TICKETING_POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: ticketing-db
+                  key: password
+            - name: FAKE_PG_BASE_URL
+              value: http://fake-pg:8080
+          ports:
+            - name: http
+              containerPort: 8080
+          resources:
+            requests:
+              cpu: 100m
+          readinessProbe:
+            httpGet:
+              path: /actuator/health
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 3
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: payments
+spec:
+  selector:
+    app: payments
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fake-pg
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: fake-pg
+  template:
+    metadata:
+      labels:
+        app: fake-pg
+    spec:
+      containers:
+        - name: fake-pg
+          image: ticketing-k3s-stage3:20261210
+          imagePullPolicy: Never
+          args:
+            - -Xms128m
+            - -Xmx256m
+            - -jar
+            - /app/fake-pg.jar
+            - --server.address=0.0.0.0
+            - --server.port=8080
+            - --management.endpoints.web.exposure.include=health,prometheus
+            - --management.metrics.distribution.percentiles-histogram.http.server.requests=true
+          ports:
+            - name: http
+              containerPort: 8080
+          resources:
+            requests:
+              cpu: 100m
+          readinessProbe:
+            httpGet:
+              path: /actuator/health
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 3
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: fake-pg
+spec:
+  selector:
+    app: fake-pg
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
