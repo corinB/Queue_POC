@@ -1,9 +1,9 @@
 spring:
   application:
-    name: booking
+    name: fake-pg
 
 server:
-  port: ${SERVER_PORT:8082}
+  port: ${SERVER_PORT:8084}
 
 management:
   endpoints:
