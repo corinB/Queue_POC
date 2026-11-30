@@ -1,0 +1,48 @@
+services:
+  postgres:
+    image: postgres:17
+    ports: ['127.0.0.1:${VERIFY_POSTGRES_PORT:-25432}:5432']
+    environment:
+      POSTGRES_DB: ticket_availability
+      POSTGRES_PASSWORD: booking-verification
+    healthcheck:
+      test: [CMD, pg_isready, -h, '127.0.0.1', -U, postgres, -d, ticket_availability]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:8
+    ports: ['127.0.0.1:${VERIFY_REDIS_PORT:-26379}:6379']
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  kafka:
+    image: apache/kafka:4.2.2
+    ports: ['127.0.0.1:${VERIFY_KAFKA_PORT:-29092}:9092']
+    environment:
+      CLUSTER_ID: ugI80wCFQVe8YdhEJ2YlBg
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENERS: INTERNAL://:19092,HOST://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:19092,HOST://127.0.0.1:${VERIFY_KAFKA_PORT:-29092}
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,HOST:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      # One partition makes a subsequent schedule event a consumption barrier for the replay.
+      KAFKA_NUM_PARTITIONS: 1
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_SHARE_COORDINATOR_STATE_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_SHARE_COORDINATOR_STATE_TOPIC_MIN_ISR: 1
+    healthcheck:
+      test: [CMD, /opt/kafka/bin/kafka-topics.sh, --bootstrap-server, 'kafka:19092', --list]
+      interval: 5s
+      timeout: 10s
+      start_period: 10s
+      retries: 16

@@ -18,11 +18,13 @@ import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 class PgHttpGatewayTest {
     private static final Instant NOW = Instant.parse("2026-12-09T18:59:59Z");
@@ -64,6 +66,54 @@ class PgHttpGatewayTest {
         lookups.transitionToOpenState();
         assertEquals(PgGateway.Status.NOT_SENT, gateway.approval(APPROVAL).status());
         assertEquals(1, calls.get());
+    }
+
+    @Test
+    @DisplayName("전송 근거를 기록하는 동안 구매 기한 정각이 되면 PG 본문을 발행하지 않는다")
+    void blocksBodyWhenDeadlineArrivesDuringWitness() {
+        Instant cutoff = NOW.plusSeconds(1);
+        var time = new AtomicReference<>(NOW);
+        var writes = new AtomicInteger();
+        var witnesses = new AtomicInteger();
+        server.createContext("/internal/v1/transactions/pg-1/approvals/approval-1", exchange -> {
+            try (exchange) {
+                if (exchange.getRequestBody().readAllBytes().length > 0) {
+                    writes.incrementAndGet();
+                }
+                exchange.sendResponseHeaders(404, -1);
+            }
+        });
+        var atBoundary = new PgHttpGateway(URI.create("http://127.0.0.1:" + server.getAddress().getPort()),
+                mutableClock(time, ZoneOffset.UTC), mapper, Duration.ofSeconds(1), Duration.ofSeconds(2), mutations, lookups);
+
+        var reply = atBoundary.sendApproval(APPROVAL, cutoff, attempted -> {
+            witnesses.incrementAndGet();
+            time.set(cutoff);
+            return true;
+        });
+        assertEquals(PgGateway.Status.NOT_SENT, reply.status());
+        assertNull(reply.bodyPublishedAt());
+        assertEquals(1, witnesses.get());
+        assertEquals(0, writes.get());
+    }
+
+    private static Clock mutableClock(AtomicReference<Instant> time, ZoneId zone) {
+        return new Clock() {
+            @Override
+            public ZoneId getZone() {
+                return zone;
+            }
+
+            @Override
+            public Clock withZone(ZoneId otherZone) {
+                return mutableClock(time, otherZone);
+            }
+
+            @Override
+            public Instant instant() {
+                return time.get();
+            }
+        };
     }
 
     @Test
