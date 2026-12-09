@@ -1,0 +1,1204 @@
+openapi: "3.1.0"
+info:
+  title: "티켓 예매 POC 내부 HTTP API"
+  version: "0.1.0"
+  description: >-
+    /internal/v1은 로컬 서비스 간 네트워크에서만 노출한다. 각 작업의 호출 서비스와 소유 서비스를 따라 접근을 제한한다. 같은 URI의 같은 입력은 기존 결과를 반환하며 같은 식별자의 다른 입력은
+    409다. 재전송은 원래 URI와 입력을 재사용한다. 승인·환불의 서비스 간 전달은 모든 단계에서 HTTP를 사용한다. 3단계의 구매 종료와 정원 반환은 별도 Kafka 계약을 따른다. 시간은 UTC로
+    전송한다.
+paths:
+  /internal/v1/payments/{orderId}/approval-attempts/{attemptId}:
+    parameters:
+      - name: orderId
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+      - name: attemptId
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+    put:
+      operationId: putApprovalAttempt
+      summary: "결제 승인 시도 접수"
+      description: >-
+        ticket-availability → payments. 1·2단계는 PUT 202로 새 시도를 접수하고 200으로 같은 시도의 기존 접수를 재확인한다. 실제 승인 결과는 GET으로 확인한다. 3단계는
+        확정된 승인·거절을 동일 PUT의 200 응답으로 전달한다. 확실한 미전송도 200에서 구분한다. 완료를 확정할 수 없으면 202를 반환하고 GET으로 같은 시도를 확인한다. 로컬 트랜잭션을 연 채 PG
+        응답을 기다리지 않는다. attemptId는 구매자의 한 클릭을 식별하며 재전송에는 원래 ID를 유지한다. 새 클릭이 허용되는 확실한 미전송 뒤에는 새 attemptId와 원래 주문의 동일
+        approvalKey를 사용한다. 결과 미확인 상태에서 새 승인 시도를 시작하지 않는다. 같은 키에 다른 원거래·주문·금액은 409다. PG 응답이 유실되면 원거래를 먼저 대조한다. 일시 장애로 재전송이
+        허용되면 동일 원래 키와 입력으로 최대 3회 더 전송하며, 이후에는 대사를 계속한다.
+        구매 포기 중 `stopIfAbsent`가 참이면 기존 시도는 유지하고, 아직 접수되지 않은 동일 시도를 미전송으로 확정한다. 이후 같은 시도의 지연된 PUT도 미전송 결과를 반환한다.
+      responses:
+        "200":
+          description: "1·2단계 기존 접수 또는 3단계 확정 결과"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/ApprovalResult"
+              examples:
+                approved:
+                  value:
+                    orderId: ord-31
+                    attemptId: attempt-2
+                    pgPaymentKey: pg-31
+                    approvalKey: approval-31
+                    amountInWon: 20000
+                    observedAt: "2026-12-09T09:59:59Z"
+                    status: APPROVED
+                    firstSentAt: "2026-12-09T09:59:58Z"
+                    confirmedAt: "2026-12-09T09:59:59Z"
+          links:
+            approvalResult:
+              operationId: getApprovalAttempt
+              parameters:
+                orderId: "$request.path.orderId"
+                attemptId: "$request.path.attemptId"
+        "202":
+          description: "1·2단계 새 시도 접수 또는 3단계 동일 응답에서 확정되지 않은 시도"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/ApprovalPending"
+              examples:
+                confirming:
+                  value:
+                    orderId: ord-31
+                    attemptId: attempt-2
+                    pgPaymentKey: pg-31
+                    approvalKey: approval-31
+                    amountInWon: 20000
+                    observedAt: "2026-12-09T09:59:59Z"
+                    status: CONFIRMING_PAYMENT
+                    firstSentAt: "2026-12-09T09:59:58Z"
+          headers:
+            Location:
+              required: true
+              schema:
+                type: string
+                format: uri-reference
+              description: "같은 작업의 상태를 조회하는 경로"
+          links:
+            approvalResult:
+              operationId: getApprovalAttempt
+              parameters:
+                orderId: "$request.path.orderId"
+                attemptId: "$request.path.attemptId"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/ApprovalAttemptInput"
+    get:
+      operationId: getApprovalAttempt
+      summary: "승인 시도 내부 조회"
+      description: >-
+        1·2단계 정상 승인 결과 확인 경로. 3단계에서는 PUT 시간 초과·응답 유실·202 또는 후속 복구에서 동일 시도를 확인할 때 사용한다. 조회는 새 승인이나 자동 재클릭을 발생시키지 않는다.
+      responses:
+        "200":
+          description: "현재 결과"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/ApprovalResult"
+              examples:
+                approved:
+                  value:
+                    orderId: ord-31
+                    attemptId: attempt-2
+                    pgPaymentKey: pg-31
+                    approvalKey: approval-31
+                    amountInWon: 20000
+                    observedAt: "2026-12-09T09:59:59Z"
+                    status: APPROVED
+                    firstSentAt: "2026-12-09T09:59:58Z"
+                    confirmedAt: "2026-12-09T09:59:59Z"
+                confirming:
+                  value:
+                    orderId: ord-31
+                    attemptId: attempt-2
+                    pgPaymentKey: pg-31
+                    approvalKey: approval-31
+                    amountInWon: 20000
+                    observedAt: "2026-12-09T09:59:59Z"
+                    status: CONFIRMING_PAYMENT
+                    firstSentAt: "2026-12-09T09:59:58Z"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /internal/v1/payments/{orderId}/refunds/{refundId}:
+    parameters:
+      - name: orderId
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+      - name: refundId
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+    put:
+      operationId: putRefund
+      summary: "전액 환불 요청"
+      description: >-
+        ticket-availability → payments. 발급 완료 뒤 접수 시 부여한 refundId로 동일 원승인 전액을 요청한다. 같은 요청은 원래 결과를 확인하고, 다른 원거래나 금액은 409다.
+      responses:
+        "200":
+          description: "해당 환불의 처리 결과"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/RefundResult"
+          links:
+            refundResult:
+              operationId: getRefund
+              parameters:
+                orderId: "$request.path.orderId"
+                refundId: "$request.path.refundId"
+        "202":
+          description: "해당 환불 접수 또는 확인 중"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/RefundPending"
+          headers:
+            Location:
+              required: true
+              schema:
+                type: string
+                format: uri-reference
+              description: "같은 작업의 상태를 조회하는 경로"
+          links:
+            refundResult:
+              operationId: getRefund
+              parameters:
+                orderId: "$request.path.orderId"
+                refundId: "$request.path.refundId"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/RefundInput"
+    get:
+      operationId: getRefund
+      summary: "전액 환불 결과 조회"
+      description: >-
+        ticket-availability → payments. 원래 주문과 환불 ID로 전액 환불 결과를 대조한다. 승인 확인 뒤 입장권 전량 취소를 커밋하며 TicketsCancelled 로컬 이벤트로 재고
+        복구를 이어간다.
+      responses:
+        "200":
+          description: "현재 결과"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/RefundResult"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /internal/v1/transactions/{pgPaymentKey}:
+    parameters:
+      - name: pgPaymentKey
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+    get:
+      operationId: getPgTransaction
+      summary: "PG 인증 원거래 조회"
+      description: "payments → fake-pg. 원 주문·금액·결제 키를 대조한다. 금액 또는 원거래 불일치 시 승인 요청을 막는다."
+      responses:
+        "200":
+          description: "현재 결과"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/PgTransaction"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /internal/v1/transactions/{pgPaymentKey}/approvals/{approvalKey}:
+    parameters:
+      - name: pgPaymentKey
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+      - name: approvalKey
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+    put:
+      operationId: putPgApproval
+      summary: "PG 승인 요청"
+      description: "payments → fake-pg. 인증 거래의 주문과 금액을 대조한다. 같은 키·입력은 저장된 결정을 반환하며 다른 주문·원거래·금액과 결합하면 409다."
+      responses:
+        "200":
+          description: "원승인 승인 또는 거절"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/PgApproval"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/PgApprovalInput"
+    get:
+      operationId: getPgApproval
+      summary: "PG 원승인 조회"
+      description: "payments → fake-pg. 응답 유실 시 재전송에 앞서 원래 작업을 조회한다. 404는 해당 키의 기록 부재이며 PG의 거절과 구분한다."
+      responses:
+        "200":
+          description: "현재 결과"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/PgApproval"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /internal/v1/transactions/{pgPaymentKey}/refunds/{refundId}:
+    parameters:
+      - name: pgPaymentKey
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+      - name: refundId
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+    put:
+      operationId: putPgRefund
+      summary: "PG 원승인 전액 환불"
+      description: "payments → fake-pg. 원승인의 전액을 같은 환불 ID로 요청한다. 원거래·금액이 다르면 409다. 이미 환불된 원승인을 다른 ID로 다시 환불할 수 없다."
+      responses:
+        "200":
+          description: "원환불 승인 또는 거절"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/PgRefund"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/PgRefundInput"
+    get:
+      operationId: getPgRefund
+      summary: "PG 원환불 조회"
+      description: "payments → fake-pg. 응답 유실 시 원환불을 먼저 조회한다. 404는 해당 환불 ID의 기록 부재이며 환불 거절과 구분한다."
+      responses:
+        "200":
+          description: "현재 결과"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/PgRefund"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /internal/v1/screenings/{screeningId}/readiness:
+    parameters:
+      - name: screeningId
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+    get:
+      operationId: getScreeningReadiness
+      summary: "회차 예매 준비 확인"
+      description: "3단계 booking → ticket-availability. 일정과 재고 준비를 확인하고 booking이 자기 정원 준비 결과와 함께 접수·입장 가능 여부를 판단한다."
+      responses:
+        "200":
+          description: "현재 결과"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/ScreeningReadiness"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /internal/v1/admission-preparations/{entryId}:
+    parameters:
+      - name: entryId
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+    put:
+      operationId: putAdmissionPreparation
+      summary: "예매 준비 요청"
+      description: >-
+        3단계 booking → ticket-availability. 선두와 정원, 유효한 대기 기한과 마감 조건을 확인한 booking이 준비를 요청한다. 동일 entryId는 기존 상태를 반환한다. 준비만
+        완료됐을 때에는 예매나 구매 기한을 외부에 공개하지 않는다.
+      responses:
+        "200":
+          description: "준비 요청의 확인 결과"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/Preparation"
+              examples:
+                prepared:
+                  value:
+                    entryId: entry-31
+                    screeningId: scr-1
+                    buyerId: buyer-31
+                    status: PREPARED
+                    observedAt: "2026-12-09T09:40:00Z"
+        "202":
+          description: "준비 진행 중"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/Preparation"
+          headers:
+            Location:
+              required: true
+              schema:
+                type: string
+                format: uri-reference
+              description: "같은 작업의 상태를 조회하는 경로"
+          links:
+            preparationStatus:
+              operationId: getAdmissionPreparation
+              parameters:
+                entryId: "$request.path.entryId"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/PreparationInput"
+    get:
+      operationId: getAdmissionPreparation
+      summary: "예매 준비·확정·종료 상태 조회"
+      description: "3단계 booking → ticket-availability. 동일 신청의 준비·입장 확정·준비 종료 사실을 대조한다. 응답 지연 또는 유실 시 같은 신청으로 확인한다."
+      responses:
+        "200":
+          description: "현재 결과"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/Preparation"
+              examples:
+                prepared:
+                  value:
+                    entryId: entry-31
+                    screeningId: scr-1
+                    buyerId: buyer-31
+                    status: PREPARED
+                    observedAt: "2026-12-09T09:40:00Z"
+                admitted:
+                  value:
+                    entryId: entry-31
+                    screeningId: scr-1
+                    buyerId: buyer-31
+                    status: ADMITTED
+                    observedAt: "2026-12-09T09:40:05Z"
+                    reservationId: res-31
+                    admittedAt: "2026-12-09T09:40:05Z"
+                    purchaseDeadline: "2026-12-09T09:45:05Z"
+                closed:
+                  value:
+                    entryId: entry-31
+                    screeningId: scr-1
+                    buyerId: buyer-31
+                    status: CLOSED
+                    observedAt: "2026-12-09T09:41:00Z"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+    delete:
+      operationId: deleteAdmissionPreparation
+      summary: "예매 준비 종료"
+      description: >-
+        3단계 booking → ticket-availability. 준비 중 취소·회차 마감 시 booking이 해당 신청의 입장을 막고 준비 종료를 요청한다. 준비 중에는 이전 대기 토큰이 만료됐다는
+        이유만으로 종료하지 않는다. ticket-availability에 준비가 아직 등록되지 않았더라도 신청·회차·구매자를 묶어 종료를 기록한다. booking은 이 종료를 확인한 뒤 슬롯을 반환한다.
+        지연된 준비 요청에는 같은 종료 결과를 반환한다. 이미 입장이 확정됐다면 409에서 기존 예매를 확인한다.
+      parameters:
+        - name: screeningId
+          in: query
+          required: true
+          schema:
+            type: string
+            minLength: 1
+        - name: buyerId
+          in: query
+          required: true
+          schema:
+            type: string
+            minLength: 1
+      responses:
+        "200":
+          description: "종료된 준비 상태"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/PreparationClosed"
+              examples:
+                closed:
+                  value:
+                    entryId: entry-31
+                    screeningId: scr-1
+                    buyerId: buyer-31
+                    status: CLOSED
+                    observedAt: "2026-12-09T09:41:00Z"
+        "202":
+          description: "준비 종료 진행 중"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/PreparationClosing"
+          headers:
+            Location:
+              required: true
+              schema:
+                type: string
+                format: uri-reference
+              description: "같은 작업의 상태를 조회하는 경로"
+          links:
+            preparationStatus:
+              operationId: getAdmissionPreparation
+              parameters:
+                entryId: "$request.path.entryId"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: "입장이 먼저 확정됐거나 요청이 현재 상태와 충돌한다."
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/Error"
+              examples:
+                alreadyAdmitted:
+                  value:
+                    code: ADMISSION_ALREADY_CONFIRMED
+                    message: "이미 입장이 확정됐습니다."
+                    details:
+                      entryId: entry-31
+                      reservationId: res-31
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /internal/v1/admission-preparations/{entryId}/confirmation:
+    parameters:
+      - name: entryId
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+    put:
+      operationId: putAdmissionConfirmation
+      summary: "준비된 예매의 입장 확정"
+      description: >-
+        3단계 booking → ticket-availability. booking이 마감 전 처음 확정한 입장 허용 시각을 보낸다. 같은 신청과 시각에는 원래 예매와 최초 구매 기한을 돌려준다. 준비 종료된
+        신청은 확정할 수 없다. 서로 다른 신원·회차·입장 시각은 409다.
+      responses:
+        "200":
+          description: "예매 ID·최초 입장 시각·구매 기한"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/PreparationAdmitted"
+              examples:
+                admitted:
+                  value:
+                    entryId: entry-31
+                    screeningId: scr-1
+                    buyerId: buyer-31
+                    status: ADMITTED
+                    observedAt: "2026-12-09T09:40:05Z"
+                    reservationId: res-31
+                    admittedAt: "2026-12-09T09:40:05Z"
+                    purchaseDeadline: "2026-12-09T09:45:05Z"
+        "202":
+          description: "입장 확정 진행 중"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/PreparationConfirming"
+          headers:
+            Location:
+              required: true
+              schema:
+                type: string
+                format: uri-reference
+              description: "같은 작업의 상태를 조회하는 경로"
+          links:
+            preparationStatus:
+              operationId: getAdmissionPreparation
+              parameters:
+                entryId: "$request.path.entryId"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/AdmissionConfirmationInput"
+components:
+  schemas:
+    Error:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          minLength: 1
+        message:
+          type: string
+          minLength: 1
+        details:
+          type: object
+          additionalProperties: true
+    ApprovalAttemptInput:
+      type: object
+      required: [pgPaymentKey, amountInWon, purchaseDeadline]
+      properties:
+        stopIfAbsent:
+          type: boolean
+          default: false
+          description: "구매 포기 확인용. 원래 시도가 존재하면 그 상태를 반환하고, 아직 접수 전이면 같은 시도를 미전송으로 확정한다."
+        pgPaymentKey:
+          type: string
+          minLength: 1
+        amountInWon:
+          type: integer
+          format: int64
+          minimum: 1
+          description: "원화 정수 금액"
+        purchaseDeadline:
+          type: string
+          format: date-time
+          pattern: Z$
+          description: "UTC 시각"
+    ApprovalResult:
+      oneOf:
+        - $ref: "#/components/schemas/ApprovalPending"
+        - $ref: "#/components/schemas/ApprovalDecided"
+        - $ref: "#/components/schemas/ApprovalNotSent"
+    ApprovalPending:
+      type: object
+      required: [orderId, attemptId, pgPaymentKey, amountInWon, observedAt, status]
+      properties:
+        orderId:
+          type: string
+          minLength: 1
+        attemptId:
+          type: string
+          minLength: 1
+        pgPaymentKey:
+          type: string
+          minLength: 1
+        approvalKey:
+          type: string
+          minLength: 1
+        amountInWon:
+          type: integer
+          format: int64
+          minimum: 1
+          description: "원화 정수 금액"
+        firstSentAt:
+          type: string
+          format: date-time
+          pattern: Z$
+          description: "UTC 시각"
+        observedAt:
+          type: string
+          format: date-time
+          pattern: Z$
+          description: "UTC 시각"
+        status:
+          type: string
+          enum: [ACCEPTED, CONFIRMING_TRANSMISSION, CONFIRMING_PAYMENT]
+    ApprovalDecided:
+      type: object
+      required: [orderId, attemptId, pgPaymentKey, approvalKey, amountInWon, firstSentAt, observedAt, status, confirmedAt]
+      properties:
+        orderId:
+          type: string
+          minLength: 1
+        attemptId:
+          type: string
+          minLength: 1
+        pgPaymentKey:
+          type: string
+          minLength: 1
+        approvalKey:
+          type: string
+          minLength: 1
+        amountInWon:
+          type: integer
+          format: int64
+          minimum: 1
+          description: "원화 정수 금액"
+        firstSentAt:
+          type: string
+          format: date-time
+          pattern: Z$
+          description: "UTC 시각"
+        observedAt:
+          type: string
+          format: date-time
+          pattern: Z$
+          description: "UTC 시각"
+        status:
+          type: string
+          enum: [APPROVED, DECLINED]
+        confirmedAt:
+          type: string
+          format: date-time
+          pattern: Z$
+          description: "UTC 시각"
+    ApprovalNotSent:
+      type: object
+      required: [orderId, attemptId, pgPaymentKey, amountInWon, observedAt, status]
+      properties:
+        orderId:
+          type: string
+          minLength: 1
+        attemptId:
+          type: string
+          minLength: 1
+        pgPaymentKey:
+          type: string
+          minLength: 1
+        approvalKey:
+          type: string
+          minLength: 1
+        amountInWon:
+          type: integer
+          format: int64
+          minimum: 1
+          description: "원화 정수 금액"
+        firstSentAt:
+          type: string
+          format: date-time
+          pattern: Z$
+          description: "UTC 시각"
+        observedAt:
+          type: string
+          format: date-time
+          pattern: Z$
+          description: "UTC 시각"
+        status:
+          const: NOT_SENT
+    RefundInput:
+      type: object
+      required: [pgPaymentKey, amountInWon, acceptedAt, refundCutoff]
+      properties:
+        pgPaymentKey:
+          type: string
+          minLength: 1
+        amountInWon:
+          type: integer
+          format: int64
+          minimum: 1
+          description: "원화 정수 금액"
+        acceptedAt:
+          type: string
+          format: date-time
+          pattern: Z$
+          description: "예매 서버에 전체 취소가 최초 접수된 UTC 시각"
+        refundCutoff:
+          type: string
+          format: date-time
+          pattern: Z$
+          description: "해당 예매의 전체 취소 접수 마감 UTC 시각"
+    RefundResult:
+      oneOf:
+        - $ref: "#/components/schemas/RefundPending"
+        - $ref: "#/components/schemas/RefundDecided"
+    RefundPending:
+      type: object
+      required: [orderId, refundId, pgPaymentKey, amountInWon, observedAt, status]
+      properties:
+        orderId:
+          type: string
+          minLength: 1
+        refundId:
+          type: string
+          minLength: 1
+        pgPaymentKey:
+          type: string
+          minLength: 1
+        amountInWon:
+          type: integer
+          format: int64
+          minimum: 1
+          description: "원화 정수 금액"
+        observedAt:
+          type: string
+          format: date-time
+          pattern: Z$
+          description: "UTC 시각"
+        status:
+          type: string
+          enum: [ACCEPTED, CONFIRMING_REFUND, UNKNOWN]
+    RefundDecided:
+      type: object
+      required: [orderId, refundId, pgPaymentKey, amountInWon, observedAt, status, confirmedAt]
+      properties:
+        orderId:
+          type: string
+          minLength: 1
+        refundId:
+          type: string
+          minLength: 1
+        pgPaymentKey:
+          type: string
+          minLength: 1
+        amountInWon:
+          type: integer
+          format: int64
+          minimum: 1
+          description: "원화 정수 금액"
+        observedAt:
+          type: string
+          format: date-time
+          pattern: Z$
+          description: "UTC 시각"
+        status:
+          type: string
+          enum: [APPROVED, DECLINED]
+        confirmedAt:
+          type: string
+          format: date-time
+          pattern: Z$
+          description: "UTC 시각"
+    PgTransaction:
+      type: object
+      required: [pgPaymentKey, orderId, amountInWon, authenticatedAt]
+      properties:
+        pgPaymentKey:
+          type: string
+          minLength: 1
+        orderId:
+          type: string
+          minLength: 1
+        amountInWon:
+          type: integer
+          format: int64
+          minimum: 1
+          description: "원화 정수 금액"
+        authenticatedAt:
+          type: string
+          format: date-time
+          pattern: Z$
+          description: "UTC 시각"
+    PgApprovalInput:
+      type: object
+      required: [orderId, amountInWon]
+      properties:
+        orderId:
+          type: string
+          minLength: 1
+        amountInWon:
+          type: integer
+          format: int64
+          minimum: 1
+          description: "원화 정수 금액"
+    PgApproval:
+      type: object
+      required: [pgPaymentKey, approvalKey, orderId, amountInWon, status, decidedAt]
+      properties:
+        pgPaymentKey:
+          type: string
+          minLength: 1
+        approvalKey:
+          type: string
+          minLength: 1
+        orderId:
+          type: string
+          minLength: 1
+        amountInWon:
+          type: integer
+          format: int64
+          minimum: 1
+          description: "원화 정수 금액"
+        status:
+          type: string
+          enum: [APPROVED, DECLINED]
+        decidedAt:
+          type: string
+          format: date-time
+          pattern: Z$
+          description: "UTC 시각"
+    PgRefundInput:
+      type: object
+      required: [orderId, approvalKey, amountInWon]
+      properties:
+        orderId:
+          type: string
+          minLength: 1
+        approvalKey:
+          type: string
+          minLength: 1
+        amountInWon:
+          type: integer
+          format: int64
+          minimum: 1
+          description: "원화 정수 금액"
+    PgRefund:
+      type: object
+      required: [pgPaymentKey, refundId, orderId, approvalKey, amountInWon, status, decidedAt]
+      properties:
+        pgPaymentKey:
+          type: string
+          minLength: 1
+        refundId:
+          type: string
+          minLength: 1
+        orderId:
+          type: string
+          minLength: 1
+        approvalKey:
+          type: string
+          minLength: 1
+        amountInWon:
+          type: integer
+          format: int64
+          minimum: 1
+          description: "원화 정수 금액"
+        status:
+          type: string
+          enum: [APPROVED, DECLINED]
+        decidedAt:
+          type: string
+          format: date-time
+          pattern: Z$
+          description: "UTC 시각"
+    ScreeningReadiness:
+      type: object
+      required: [screeningId, opensAt, closesAt, startsAt, status, observedAt]
+      properties:
+        screeningId:
+          type: string
+          minLength: 1
+        opensAt:
+          type: string
+          format: date-time
+          pattern: Z$
+          description: "UTC 시각"
+        closesAt:
+          type: string
+          format: date-time
+          pattern: Z$
+          description: "UTC 시각"
+        startsAt:
+          type: string
+          format: date-time
+          pattern: Z$
+          description: "UTC 시각"
+        status:
+          type: string
+          enum: [PREPARING, READY]
+        observedAt:
+          type: string
+          format: date-time
+          pattern: Z$
+          description: "UTC 시각"
+    PreparationInput:
+      type: object
+      required: [screeningId, buyerId]
+      properties:
+        screeningId:
+          type: string
+          minLength: 1
+        buyerId:
+          type: string
+          minLength: 1
+    AdmissionConfirmationInput:
+      type: object
+      required: [screeningId, buyerId, admittedAt]
+      properties:
+        screeningId:
+          type: string
+          minLength: 1
+        buyerId:
+          type: string
+          minLength: 1
+        admittedAt:
+          type: string
+          format: date-time
+          pattern: Z$
+          description: "UTC 시각"
+    Preparation:
+      oneOf:
+        - $ref: "#/components/schemas/PreparationInProgress"
+        - $ref: "#/components/schemas/PreparationReady"
+        - $ref: "#/components/schemas/PreparationConfirming"
+        - $ref: "#/components/schemas/PreparationAdmitted"
+        - $ref: "#/components/schemas/PreparationClosing"
+        - $ref: "#/components/schemas/PreparationClosed"
+    PreparationInProgress:
+      type: object
+      required: [entryId, screeningId, buyerId, observedAt, status]
+      properties:
+        entryId:
+          type: string
+          minLength: 1
+        screeningId:
+          type: string
+          minLength: 1
+        buyerId:
+          type: string
+          minLength: 1
+        observedAt:
+          type: string
+          format: date-time
+          pattern: Z$
+          description: "UTC 시각"
+        status:
+          const: PREPARING
+    PreparationReady:
+      type: object
+      required: [entryId, screeningId, buyerId, observedAt, status]
+      properties:
+        entryId:
+          type: string
+          minLength: 1
+        screeningId:
+          type: string
+          minLength: 1
+        buyerId:
+          type: string
+          minLength: 1
+        observedAt:
+          type: string
+          format: date-time
+          pattern: Z$
+          description: "UTC 시각"
+        status:
+          const: PREPARED
+    PreparationConfirming:
+      type: object
+      required: [entryId, screeningId, buyerId, observedAt, status]
+      properties:
+        entryId:
+          type: string
+          minLength: 1
+        screeningId:
+          type: string
+          minLength: 1
+        buyerId:
+          type: string
+          minLength: 1
+        observedAt:
+          type: string
+          format: date-time
+          pattern: Z$
+          description: "UTC 시각"
+        status:
+          const: CONFIRMING
+    PreparationAdmitted:
+      type: object
+      required: [entryId, screeningId, buyerId, observedAt, status, reservationId, admittedAt, purchaseDeadline]
+      properties:
+        entryId:
+          type: string
+          minLength: 1
+        screeningId:
+          type: string
+          minLength: 1
+        buyerId:
+          type: string
+          minLength: 1
+        observedAt:
+          type: string
+          format: date-time
+          pattern: Z$
+          description: "UTC 시각"
+        status:
+          const: ADMITTED
+        reservationId:
+          type: string
+          minLength: 1
+        admittedAt:
+          type: string
+          format: date-time
+          pattern: Z$
+          description: "UTC 시각"
+        purchaseDeadline:
+          type: string
+          format: date-time
+          pattern: Z$
+          description: "UTC 시각"
+    PreparationClosing:
+      type: object
+      required: [entryId, screeningId, buyerId, observedAt, status]
+      properties:
+        entryId:
+          type: string
+          minLength: 1
+        screeningId:
+          type: string
+          minLength: 1
+        buyerId:
+          type: string
+          minLength: 1
+        observedAt:
+          type: string
+          format: date-time
+          pattern: Z$
+          description: "UTC 시각"
+        status:
+          const: CLOSING
+    PreparationClosed:
+      type: object
+      required: [entryId, screeningId, buyerId, observedAt, status]
+      properties:
+        entryId:
+          type: string
+          minLength: 1
+        screeningId:
+          type: string
+          minLength: 1
+        buyerId:
+          type: string
+          minLength: 1
+        observedAt:
+          type: string
+          format: date-time
+          pattern: Z$
+          description: "UTC 시각"
+        status:
+          const: CLOSED
+  responses:
+    Forbidden:
+      description: "이 인터페이스를 호출할 권한이 없거나 토큰이 유효하지 않다."
+      content:
+        "application/json":
+          schema:
+            $ref: "#/components/schemas/Error"
+    NotFound:
+      description: "호출자에게 보이는 해당 리소스가 없다."
+      content:
+        "application/json":
+          schema:
+            $ref: "#/components/schemas/Error"
+    Unavailable:
+      description: "서비스에서 현재 결과를 확정할 수 없다. 상태를 조회하거나 원래 키로 다시 요청한다."
+      content:
+        "application/json":
+          schema:
+            $ref: "#/components/schemas/Error"
+    BadRequest:
+      description: "요청 형식 또는 값이 잘못됐다."
+      content:
+        "application/json":
+          schema:
+            $ref: "#/components/schemas/Error"
+    Conflict:
+      description: "현재 상태·버전 또는 같은 요청의 입력과 충돌한다."
+      content:
+        "application/json":
+          schema:
+            $ref: "#/components/schemas/Error"
+          examples:
+            inputConflict:
+              value:
+                code: REQUEST_INPUT_CONFLICT
+                message: "같은 키로 접수한 요청의 입력이 다릅니다."

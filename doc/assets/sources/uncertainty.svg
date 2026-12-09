@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="538" viewBox="0 0 960 538" role="img" aria-label="확실한 미전송과 전송 여부 불명, 전송 후 응답 유실에 따른 대응" font-family="Malgun Gothic, Apple SD Gothic Neo, Noto Sans CJK KR, sans-serif">
+<title>확실한 미전송과 전송 여부 불명, 전송 후 응답 유실에 따른 대응</title>
+<rect x="0" y="0" width="960" height="538" rx="12" fill="#f7f6ee" stroke="#cad4d0"/>
+<rect x="0" y="0" width="12" height="538" rx="3" fill="#006656" stroke="none"/>
+<text x="38" y="43" font-size="18" font-weight="700" fill="#006656" text-anchor="start">TICKET  /  05     장애 대응</text>
+<text x="38" y="94" font-size="32" font-weight="700" fill="#142f3c" text-anchor="start">결제 버튼을 눌렀지만 응답이 없다면?</text>
+<path d="M 38 119 L 922 119" stroke="#b5c7c4" stroke-width="2"  />
+<rect x="38" y="142" width="884" height="97" rx="9" fill="#f9e5db" stroke="none"/>
+<text x="58" y="181" font-size="24" font-weight="700" fill="#a73927" text-anchor="start">최초 미전송 확인</text>
+<text x="58" y="215" font-size="20" font-weight="500" fill="#142f3c" text-anchor="start">전송 전 실패가 확실하다</text>
+<path d="M 391 190 L 454 190" stroke="#a73927" stroke-width="3"  />
+<path d="M 444 183 L 454 190 L 444 197" stroke="#a73927" stroke-width="3" fill="none"/>
+<text x="484" y="181" font-size="23" font-weight="700" fill="#a73927" text-anchor="start">기한 안에 다시 클릭</text>
+<text x="484" y="215" font-size="20" font-weight="500" fill="#142f3c" text-anchor="start">기한 도달 시 만료</text>
+<rect x="38" y="248" width="884" height="97" rx="9" fill="#f0eee4" stroke="none"/>
+<text x="58" y="287" font-size="24" font-weight="700" fill="#142f3c" text-anchor="start">전송 여부 불명</text>
+<text x="58" y="321" font-size="20" font-weight="500" fill="#142f3c" text-anchor="start">전송 도중 연결이 끊겼다</text>
+<path d="M 391 296 L 454 296" stroke="#142f3c" stroke-width="3"  />
+<path d="M 444 289 L 454 296 L 444 303" stroke="#142f3c" stroke-width="3" fill="none"/>
+<text x="484" y="287" font-size="23" font-weight="700" fill="#142f3c" text-anchor="start">원거래와 전송 근거 확인</text>
+<text x="484" y="321" font-size="20" font-weight="500" fill="#142f3c" text-anchor="start">중복 전송 · 조기 해제 차단</text>
+<rect x="38" y="354" width="884" height="97" rx="9" fill="#dceee5" stroke="none"/>
+<text x="58" y="393" font-size="24" font-weight="700" fill="#006656" text-anchor="start">전송 후 응답 유실</text>
+<text x="58" y="427" font-size="20" font-weight="500" fill="#142f3c" text-anchor="start">기한 전에 실제로 보냈다</text>
+<path d="M 391 402 L 454 402" stroke="#006656" stroke-width="3"  />
+<path d="M 444 395 L 454 402 L 444 409" stroke="#006656" stroke-width="3" fill="none"/>
+<text x="484" y="393" font-size="23" font-weight="700" fill="#006656" text-anchor="start">결제가 원거래를 조회</text>
+<text x="484" y="427" font-size="20" font-weight="500" fill="#142f3c" text-anchor="start">마감 후에도 결과 반영</text>
+<path d="M 38 474 L 922 474" stroke="#b5c7c4" stroke-width="2"  />
+<text x="38" y="514" font-size="20" font-weight="600" fill="#435c64" text-anchor="start">전송 후 응답을 잃으면 ‘시도 중’이다. 원거래 조회로도 판별할 수 없을 때 ‘미확인’이 된다.</text>
+</svg>
