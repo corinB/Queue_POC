@@ -68,6 +68,46 @@ public final class TicketStock {
         return new HoldResult(Status.HELD, requestedHold.holdId(), requestedHold.target());
     }
 
+    public HoldTransitionResult confirmSale(String holdId, HoldTarget target) {
+        return completeHold(holdId, target, Completion.SALE);
+    }
+
+    public HoldTransitionResult release(String holdId, HoldTarget target) {
+        return completeHold(holdId, target, Completion.RELEASE);
+    }
+
+    private HoldTransitionResult completeHold(String holdId, HoldTarget target, Completion completion) {
+        Hold.requireHoldId(holdId);
+        Objects.requireNonNull(target, "선점 대상은 필수입니다");
+        if (!screeningId.equals(target.screeningId())) {
+            return HoldTransitionResult.CONFLICT;
+        }
+
+        Hold hold = holdsById.get(holdId);
+        if (hold == null) {
+            return HoldTransitionResult.NOT_FOUND;
+        }
+        if (!hold.matches(target)) {
+            return HoldTransitionResult.CONFLICT;
+        }
+
+        if (hold.status() != Hold.Status.HELD) {
+            return completion == Completion.SALE ? hold.confirmSale() : hold.release();
+        }
+
+        TicketQuantity quantity = hold.target().quantity();
+        StockBalance nextBalance = completion == Completion.SALE
+                ? balance.confirmSale(quantity)
+                : balance.release(quantity);
+        HoldTransitionResult result = completion == Completion.SALE ? hold.confirmSale() : hold.release();
+        balance = nextBalance;
+        return result;
+    }
+
+    private enum Completion {
+        SALE, RELEASE
+    }
+
     private record SelectionKey(String bookingId, long selectionVersion) {
     }
 }
