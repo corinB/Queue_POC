@@ -22,4 +22,14 @@ public record StockBalance(TicketQuantity total, TicketQuantity available, Ticke
     public static StockBalance initial(TicketQuantity total) {
         return new StockBalance(total, total, TicketQuantity.ZERO, TicketQuantity.ZERO);
     }
+
+    public StockBalance holdAll(TicketQuantity quantity) {
+        int requested = Objects.requireNonNull(quantity, "선점 장수는 필수입니다").value();
+        if (requested == 0 || requested > available.value()) {
+            throw new IllegalArgumentException("선점 장수는 1장 이상이고 가용 장수 이하여야 합니다");
+        }
+
+        return new StockBalance(total, new TicketQuantity(available.value() - requested),
+                new TicketQuantity(held.value() + requested), sold);
+    }
 }

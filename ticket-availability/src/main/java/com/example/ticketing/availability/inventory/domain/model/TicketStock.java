@@ -1,13 +1,22 @@
 package com.example.ticketing.availability.inventory.domain.model;
 
+import com.example.ticketing.availability.inventory.domain.vo.HoldResult;
+import com.example.ticketing.availability.inventory.domain.vo.HoldResult.Status;
+import com.example.ticketing.availability.inventory.domain.vo.HoldTarget;
 import com.example.ticketing.availability.inventory.domain.vo.StockBalance;
 import com.example.ticketing.availability.inventory.domain.vo.TicketQuantity;
 
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 public final class TicketStock {
     private final String screeningId;
-    private final StockBalance balance;
+    private StockBalance balance;
+    private final Map<String, Hold> holdsById = new HashMap<>();
+    private final Set<SelectionKey> heldSelections = new HashSet<>();
 
     private TicketStock(String screeningId, StockBalance balance) {
         this.screeningId = screeningId;
@@ -29,5 +38,36 @@ public final class TicketStock {
 
     public StockBalance balance() {
         return balance;
+    }
+
+    public HoldResult holdAll(String holdId, HoldTarget target) {
+        Hold requestedHold = new Hold(holdId, target);
+        if (!screeningId.equals(target.screeningId())) {
+            return HoldResult.CONFLICT;
+        }
+
+        Hold originalHold = holdsById.get(holdId);
+        if (originalHold != null) {
+            if (originalHold.matches(target)) {
+                return new HoldResult(Status.ALREADY_HELD, originalHold.holdId(), originalHold.target());
+            }
+            return HoldResult.CONFLICT;
+        }
+
+        SelectionKey selection = new SelectionKey(target.bookingId(), target.selectionVersion());
+        if (heldSelections.contains(selection)) {
+            return HoldResult.CONFLICT;
+        }
+        if (target.quantity().value() > balance.available().value()) {
+            return HoldResult.INSUFFICIENT;
+        }
+
+        balance = balance.holdAll(target.quantity());
+        holdsById.put(holdId, requestedHold);
+        heldSelections.add(selection);
+        return new HoldResult(Status.HELD, requestedHold.holdId(), requestedHold.target());
+    }
+
+    private record SelectionKey(String bookingId, long selectionVersion) {
     }
 }
