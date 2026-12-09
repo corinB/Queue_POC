@@ -16,7 +16,7 @@ class HoldTargetTest {
         HoldTarget target = new HoldTarget("S-01", "B-01", 1, new TicketQuantity(3));
 
         assertEquals("S-01", target.screeningId());
-        assertEquals("B-01", target.bookingId());
+        assertEquals("B-01", target.reservationId());
         assertEquals(1, target.selectionVersion());
         assertEquals(new TicketQuantity(3), target.quantity());
     }
@@ -38,7 +38,7 @@ class HoldTargetTest {
 
     @Test
     @DisplayName("예매 ID가 없으면 거절한다")
-    void rejectsMissingBookingId() {
+    void rejectsMissingReservationId() {
         assertThrows(NullPointerException.class,
                 () -> new HoldTarget("S-01", null, 1, new TicketQuantity(3)));
     }
@@ -46,9 +46,9 @@ class HoldTargetTest {
     @ParameterizedTest
     @ValueSource(strings = {"", "   "})
     @DisplayName("예매 ID가 비어 있거나 공백으로만 이루어지면 거절한다")
-    void rejectsBlankBookingId(String bookingId) {
+    void rejectsBlankReservationId(String reservationId) {
         assertThrows(IllegalArgumentException.class,
-                () -> new HoldTarget("S-01", bookingId, 1, new TicketQuantity(3)));
+                () -> new HoldTarget("S-01", reservationId, 1, new TicketQuantity(3)));
     }
 
     @ParameterizedTest
