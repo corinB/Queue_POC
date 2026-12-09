@@ -1,6 +1,30 @@
 spring:
   application:
     name: ticket-availability
+  datasource:
+    url: ${TICKETING_DB_URL:jdbc:postgresql://127.0.0.1:5432/ticket_availability}
+    username: ${TICKETING_DB_USER:postgres}
+    password: ${TICKETING_POSTGRES_PASSWORD:ticketing-local}
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+  data:
+    redis:
+      host: ${TICKETING_REDIS_HOST:127.0.0.1}
+      port: ${TICKETING_REDIS_PORT:6379}
+      timeout: 2s
+  kafka:
+    bootstrap-servers: ${TICKETING_KAFKA_BOOTSTRAP_SERVERS:127.0.0.1:9092}
+    consumer:
+      enable-auto-commit: false
+      auto-offset-reset: earliest
+    listener:
+      ack-mode: manual_immediate
+
+ticketing:
+  payments:
+    base-url: ${TICKETING_PAYMENTS_URL:http://127.0.0.1:8083}
 
 server:
   port: ${SERVER_PORT:8081}

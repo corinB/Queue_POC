@@ -4,90 +4,69 @@ import com.example.ticketing.availability.inventory.domain.vo.HoldTarget;
 
 import java.util.Objects;
 
-final class Hold {
+public final class Hold {
     private final String holdId;
     private final HoldTarget target;
     private Status status = Status.HELD;
-    private String returnId;
 
     Hold(String holdId, HoldTarget target) {
         this.holdId = requireHoldId(holdId);
-        this.target = Objects.requireNonNull(target, "선점 대상은 필수입니다");
+        this.target = Objects.requireNonNull(target, "가예약 대상은 필수입니다");
     }
 
-    static String requireHoldId(String holdId) {
-        Objects.requireNonNull(holdId, "선점 ID는 필수입니다");
-        if (holdId.isBlank()) {
-            throw new IllegalArgumentException("선점 ID는 비어 있거나 공백일 수 없습니다");
-        }
+    public static Hold restore(String holdId, HoldTarget target, Status status) {
+        Hold hold = new Hold(holdId, target);
+        hold.status = Objects.requireNonNull(status, "가예약 상태는 필수입니다");
+        return hold;
+    }
+
+    public String holdId() {
         return holdId;
     }
 
-    static void requireReturnId(String returnId) {
-        Objects.requireNonNull(returnId, "반환 ID는 필수입니다");
-        if (returnId.isBlank()) {
-            throw new IllegalArgumentException("반환 ID는 비어 있거나 공백일 수 없습니다");
-        }
-    }
-
-    String holdId() {
-        return holdId;
-    }
-
-    HoldTarget target() {
+    public HoldTarget target() {
         return target;
     }
 
-    boolean matches(HoldTarget target) {
-        return this.target.equals(target);
-    }
-
-    enum Status {
-        HELD, SOLD, RELEASED, RESTORED
-    }
-
-    Status status() {
+    public Status status() {
         return status;
     }
 
-    HoldTransitionResult confirmSale() {
-        return switch (status) {
-            case HELD -> {
-                status = Status.SOLD;
-                yield HoldTransitionResult.SOLD;
-            }
-            case SOLD, RESTORED -> HoldTransitionResult.ALREADY_SOLD;
-            case RELEASED -> HoldTransitionResult.CONFLICT;
-        };
+    public HoldTransitionResult protect() {
+        if (status != Status.HELD) {
+            return HoldTransitionResult.CONFLICT;
+        }
+
+        status = Status.PROTECTED;
+        return HoldTransitionResult.PROTECTED;
     }
 
-    HoldTransitionResult release() {
-        return switch (status) {
-            case HELD -> {
-                status = Status.RELEASED;
-                yield HoldTransitionResult.RELEASED;
-            }
-            case SOLD, RESTORED -> HoldTransitionResult.CONFLICT;
-            case RELEASED -> HoldTransitionResult.ALREADY_RELEASED;
-        };
+    public HoldTransitionResult unprotect() {
+        if (status != Status.PROTECTED) {
+            return HoldTransitionResult.CONFLICT;
+        }
+
+        status = Status.HELD;
+        return HoldTransitionResult.HELD;
     }
 
-    HoldTransitionResult restoreSale(String returnId) {
-        requireReturnId(returnId);
-        return switch (status) {
-            case SOLD -> {
-                this.returnId = returnId;
-                status = Status.RESTORED;
-                yield HoldTransitionResult.RESTORED;
-            }
-            case RESTORED -> this.returnId.equals(returnId)
-                    ? HoldTransitionResult.ALREADY_RESTORED
-                    : HoldTransitionResult.CONFLICT;
-            case HELD, RELEASED -> HoldTransitionResult.CONFLICT;
-        };
+    void markReleased() {
+        status = Status.RELEASED;
     }
 
-    String returnId() {
-        return returnId;
+    void markConsumed() {
+        status = Status.CONSUMED;
+    }
+
+    private static String requireHoldId(String holdId) {
+        Objects.requireNonNull(holdId, "가예약 ID는 필수입니다");
+        if (holdId.isBlank()) {
+            throw new IllegalArgumentException("가예약 ID는 비어 있거나 공백일 수 없습니다");
+        }
+        return holdId;
+    }
+
+    public enum Status {
+        HELD, PROTECTED, RELEASED, CONSUMED
     }
 }

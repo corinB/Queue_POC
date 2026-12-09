@@ -1,6 +1,14 @@
 spring:
   application:
     name: payments
+  datasource:
+    url: ${PAYMENTS_DATASOURCE_URL:jdbc:postgresql://127.0.0.1:5432/payments}
+    username: ${TICKETING_POSTGRES_USER:postgres}
+    password: ${TICKETING_POSTGRES_PASSWORD:ticketing-local}
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
 
 server:
   port: ${SERVER_PORT:8083}
@@ -10,3 +18,7 @@ management:
     web:
       exposure:
         include: health
+
+payments:
+  pg:
+    base-url: ${FAKE_PG_BASE_URL:http://127.0.0.1:8084}

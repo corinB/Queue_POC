@@ -2,10 +2,10 @@ package com.example.ticketing.availability.inventory.domain.vo;
 
 import java.util.Objects;
 
-public record HoldTarget(String screeningId, String bookingId, long selectionVersion, TicketQuantity quantity) {
+public record HoldTarget(String screeningId, String reservationId, long selectionVersion, TicketQuantity quantity) {
     public HoldTarget {
         requireId(screeningId, "회차 ID");
-        requireId(bookingId, "예매 ID");
+        requireId(reservationId, "예매 ID");
         if (selectionVersion < 1) {
             throw new IllegalArgumentException("선택 버전은 1 이상이어야 합니다");
         }
