@@ -8,6 +8,7 @@ final class Hold {
     private final String holdId;
     private final HoldTarget target;
     private Status status = Status.HELD;
+    private String returnId;
 
     Hold(String holdId, HoldTarget target) {
         this.holdId = requireHoldId(holdId);
@@ -20,6 +21,13 @@ final class Hold {
             throw new IllegalArgumentException("선점 ID는 비어 있거나 공백일 수 없습니다");
         }
         return holdId;
+    }
+
+    static void requireReturnId(String returnId) {
+        Objects.requireNonNull(returnId, "반환 ID는 필수입니다");
+        if (returnId.isBlank()) {
+            throw new IllegalArgumentException("반환 ID는 비어 있거나 공백일 수 없습니다");
+        }
     }
 
     String holdId() {
@@ -35,7 +43,7 @@ final class Hold {
     }
 
     enum Status {
-        HELD, SOLD, RELEASED
+        HELD, SOLD, RELEASED, RESTORED
     }
 
     Status status() {
@@ -48,7 +56,7 @@ final class Hold {
                 status = Status.SOLD;
                 yield HoldTransitionResult.SOLD;
             }
-            case SOLD -> HoldTransitionResult.ALREADY_SOLD;
+            case SOLD, RESTORED -> HoldTransitionResult.ALREADY_SOLD;
             case RELEASED -> HoldTransitionResult.CONFLICT;
         };
     }
@@ -59,8 +67,27 @@ final class Hold {
                 status = Status.RELEASED;
                 yield HoldTransitionResult.RELEASED;
             }
-            case SOLD -> HoldTransitionResult.CONFLICT;
+            case SOLD, RESTORED -> HoldTransitionResult.CONFLICT;
             case RELEASED -> HoldTransitionResult.ALREADY_RELEASED;
         };
+    }
+
+    HoldTransitionResult restoreSale(String returnId) {
+        requireReturnId(returnId);
+        return switch (status) {
+            case SOLD -> {
+                this.returnId = returnId;
+                status = Status.RESTORED;
+                yield HoldTransitionResult.RESTORED;
+            }
+            case RESTORED -> this.returnId.equals(returnId)
+                    ? HoldTransitionResult.ALREADY_RESTORED
+                    : HoldTransitionResult.CONFLICT;
+            case HELD, RELEASED -> HoldTransitionResult.CONFLICT;
+        };
+    }
+
+    String returnId() {
+        return returnId;
     }
 }

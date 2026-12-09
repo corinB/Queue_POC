@@ -45,6 +45,16 @@ public record StockBalance(TicketQuantity total, TicketQuantity available, Ticke
                 new TicketQuantity(held.value() - requested), sold);
     }
 
+    public StockBalance restoreSale(TicketQuantity quantity) {
+        int requested = Objects.requireNonNull(quantity, "복구 장수는 필수입니다").value();
+        if (requested == 0 || requested > sold.value()) {
+            throw new IllegalArgumentException("복구 장수는 1장 이상이고 판매 장수 이하여야 합니다");
+        }
+
+        return new StockBalance(total, new TicketQuantity(available.value() + requested), held,
+                new TicketQuantity(sold.value() - requested));
+    }
+
     private int requireHeldQuantity(TicketQuantity quantity) {
         int requested = Objects.requireNonNull(quantity, "처리할 장수는 필수입니다").value();
         if (requested == 0 || requested > held.value()) {

@@ -16,6 +16,7 @@ public final class TicketStock {
     private final String screeningId;
     private StockBalance balance;
     private final Map<String, Hold> holdsById = new HashMap<>();
+    private final Map<String, String> holdIdsByReturnId = new HashMap<>();
     private final Set<SelectionKey> heldSelections = new HashSet<>();
 
     private TicketStock(String screeningId, StockBalance balance) {
@@ -74,6 +75,37 @@ public final class TicketStock {
 
     public HoldTransitionResult release(String holdId, HoldTarget target) {
         return completeHold(holdId, target, Completion.RELEASE);
+    }
+
+    public HoldTransitionResult restoreSale(String holdId, HoldTarget target, String returnId) {
+        Hold.requireHoldId(holdId);
+        Objects.requireNonNull(target, "선점 대상은 필수입니다");
+        Hold.requireReturnId(returnId);
+        if (!screeningId.equals(target.screeningId())) {
+            return HoldTransitionResult.CONFLICT;
+        }
+
+        Hold hold = holdsById.get(holdId);
+        if (hold == null) {
+            return HoldTransitionResult.NOT_FOUND;
+        }
+        if (!hold.matches(target)) {
+            return HoldTransitionResult.CONFLICT;
+        }
+
+        String registeredHoldId = holdIdsByReturnId.get(returnId);
+        if (registeredHoldId != null && !registeredHoldId.equals(holdId)) {
+            return HoldTransitionResult.CONFLICT;
+        }
+        if (hold.status() != Hold.Status.SOLD) {
+            return hold.restoreSale(returnId);
+        }
+
+        StockBalance nextBalance = balance.restoreSale(hold.target().quantity());
+        HoldTransitionResult result = hold.restoreSale(returnId);
+        holdIdsByReturnId.put(returnId, holdId);
+        balance = nextBalance;
+        return result;
     }
 
     private HoldTransitionResult completeHold(String holdId, HoldTarget target, Completion completion) {
