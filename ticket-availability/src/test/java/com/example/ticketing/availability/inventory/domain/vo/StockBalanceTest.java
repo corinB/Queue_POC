@@ -101,4 +101,52 @@ class StockBalanceTest {
             );
         }
     }
+
+    @Nested
+    @DisplayName("전량 선점")
+    class HoldAll {
+        @ParameterizedTest
+        @CsvSource({
+                "10, 0, 0, 3, 7, 3",
+                "6, 1, 3, 2, 4, 3",
+                "3, 4, 3, 3, 0, 7"
+        })
+        @DisplayName("요청한 장수만 가용에서 선점으로 옮긴 새 구성을 반환한다")
+        void movesRequestedTicketsToHeld(int available, int held, int sold, int requested,
+                                       int remainingAvailable, int newHeld) {
+            StockBalance original = balance(available, held, sold);
+
+            StockBalance result = original.holdAll(new TicketQuantity(requested));
+
+            assertEquals(balance(remainingAvailable, newHeld, sold), result);
+            assertEquals(balance(available, held, sold), original);
+        }
+
+        @ParameterizedTest
+        @CsvSource({"2, 5, 3, 3", "0, 0, 10, 1", "10, 0, 0, 0"})
+        @DisplayName("요청 장수가 가용보다 많거나 0이면 재고 구성을 유지한다")
+        void rejectsInvalidQuantity(int available, int held, int sold, int requested) {
+            StockBalance original = balance(available, held, sold);
+
+            assertThrows(IllegalArgumentException.class,
+                    () -> original.holdAll(new TicketQuantity(requested)));
+
+            assertEquals(balance(available, held, sold), original);
+        }
+
+        @Test
+        @DisplayName("요청 장수가 없으면 재고 구성을 유지한다")
+        void rejectsMissingQuantity() {
+            StockBalance original = balance(10, 0, 0);
+
+            assertThrows(NullPointerException.class, () -> original.holdAll(null));
+
+            assertEquals(balance(10, 0, 0), original);
+        }
+    }
+
+    private static StockBalance balance(int available, int held, int sold) {
+        return new StockBalance(new TicketQuantity(10), new TicketQuantity(available),
+                new TicketQuantity(held), new TicketQuantity(sold));
+    }
 }
