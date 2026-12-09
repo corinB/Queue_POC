@@ -5,6 +5,7 @@ import com.example.ticketing.availability.inventory.domain.vo.HoldResult.Status;
 import com.example.ticketing.availability.inventory.domain.vo.HoldTarget;
 import com.example.ticketing.availability.inventory.domain.vo.StockBalance;
 import com.example.ticketing.availability.inventory.domain.vo.TicketQuantity;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -13,10 +14,12 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import static com.example.ticketing.availability.inventory.domain.model.HoldTransitionResult.ALREADY_RELEASED;
+import static com.example.ticketing.availability.inventory.domain.model.HoldTransitionResult.ALREADY_RESTORED;
 import static com.example.ticketing.availability.inventory.domain.model.HoldTransitionResult.ALREADY_SOLD;
 import static com.example.ticketing.availability.inventory.domain.model.HoldTransitionResult.CONFLICT;
 import static com.example.ticketing.availability.inventory.domain.model.HoldTransitionResult.NOT_FOUND;
 import static com.example.ticketing.availability.inventory.domain.model.HoldTransitionResult.RELEASED;
+import static com.example.ticketing.availability.inventory.domain.model.HoldTransitionResult.RESTORED;
 import static com.example.ticketing.availability.inventory.domain.model.HoldTransitionResult.SOLD;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -25,6 +28,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 @DisplayName("회차 재고")
 class TicketStockTest {
     private static final HoldTarget ORIGINAL = target("B-01", 3);
+    private static final HoldTarget RETURN_TARGET = target("R-01", 3);
+    private static final HoldTarget SECOND_RETURN_TARGET = target("R-02", 2);
 
     @Nested
     @DisplayName("개설")
@@ -490,6 +495,263 @@ class TicketStockTest {
                 default -> throw new IllegalArgumentException();
             };
         }
+    }
+
+    @Nested
+    @DisplayName("판매 재고 복구")
+    class RestoreSale {
+        private final TicketStock stock = stockWithSoldReturnHold();
+
+        @Test
+        @DisplayName("판매한 3장을 가용 재고로 복구한다")
+        void returnsSoldTicketsToAvailability() {
+            assertEquals(RESTORED, stock.restoreSale("H-01", RETURN_TARGET, "RF-01"));
+            assertBalance(stock, 10, 10, 0, 0);
+        }
+
+        @Test
+        @DisplayName("같은 복구 요청을 재전송해도 장수를 한 번만 복구한다")
+        void replaysSameRestoration() {
+            restoreOriginal();
+
+            assertEquals(ALREADY_RESTORED, stock.restoreSale("H-01", RETURN_TARGET, "RF-01"));
+            assertBalance(stock, 10, 10, 0, 0);
+        }
+
+        @Test
+        @DisplayName("별도로 만든 대상의 모든 값이 같으면 같은 복구으로 판정한다")
+        void replaysEquivalentTarget() {
+            restoreOriginal();
+            HoldTarget equivalent = target("R-01", 3);
+
+            assertEquals(ALREADY_RESTORED, stock.restoreSale("H-01", equivalent, "RF-01"));
+            assertBalance(stock, 10, 10, 0, 0);
+        }
+
+        @Test
+        @DisplayName("선점 이력이 없으면 찾을 수 없음을 반환한다")
+        void rejectsUnknownHold() {
+            assertEquals(NOT_FOUND, stock.restoreSale("H-99", RETURN_TARGET, "RF-01"));
+
+            assertSaleCanStillBeRestored();
+        }
+
+        @ParameterizedTest(name = "{0} 변경")
+        @CsvSource({
+                "회차, S-02, R-01, 1, 3",
+                "예매, S-01, R-02, 1, 3",
+                "선택 버전, S-01, R-01, 2, 3",
+                "장수, S-01, R-01, 1, 2"
+        })
+        @DisplayName("선점 대상의 값이 하나라도 다르면 충돌로 판정한다")
+        void rejectsDifferentTarget(String changedField, String screeningId, String reservationId,
+                                    long selectionVersion, int quantity) {
+            HoldTarget different = new HoldTarget(screeningId, reservationId, selectionVersion,
+                    new TicketQuantity(quantity));
+
+            assertEquals(CONFLICT, stock.restoreSale("H-01", different, "RF-01"));
+
+            assertSaleCanStillBeRestored();
+        }
+
+        @Test
+        @DisplayName("선점 상태에서는 충돌하고 판매 확정 뒤에는 복구할 수 있다")
+        void rejectsHeldTickets() {
+            TicketStock heldStock = stockWithReturnHold();
+
+            assertEquals(CONFLICT, heldStock.restoreSale("H-01", RETURN_TARGET, "RF-01"));
+            assertBalance(heldStock, 10, 7, 3, 0);
+            assertEquals(SOLD, heldStock.confirmSale("H-01", RETURN_TARGET));
+            assertEquals(RESTORED, heldStock.restoreSale("H-01", RETURN_TARGET, "RF-01"));
+            assertBalance(heldStock, 10, 10, 0, 0);
+        }
+
+        @Test
+        @DisplayName("해제한 선점은 복구할 수 없고 반환 ID는 다른 판매 건에 사용할 수 있다")
+        void rejectsReleasedTickets() {
+            TicketStock releasedStock = stockWithReturnHold();
+            assertEquals(RELEASED, releasedStock.release("H-01", RETURN_TARGET));
+
+            assertEquals(CONFLICT, releasedStock.restoreSale("H-01", RETURN_TARGET, "RF-01"));
+            assertBalance(releasedStock, 10, 10, 0, 0);
+            sellSecondHold(releasedStock);
+            assertEquals(RESTORED, releasedStock.restoreSale("H-02", SECOND_RETURN_TARGET, "RF-01"));
+            assertBalance(releasedStock, 10, 10, 0, 0);
+        }
+
+        @Test
+        @DisplayName("복구된 선점에 다른 반환 ID를 요청하면 충돌한다")
+        void rejectsDifferentReturnId() {
+            restoreOriginal();
+
+            assertEquals(CONFLICT, stock.restoreSale("H-01", RETURN_TARGET, "RF-02"));
+
+            assertOriginalRestorationPreserved(stock);
+        }
+
+        @Test
+        @DisplayName("반환 ID가 같아도 요청 장수가 다르면 충돌한다")
+        void rejectsChangedQuantityOnReplay() {
+            restoreOriginal();
+            HoldTarget differentQuantity = target("R-01", 2);
+
+            assertEquals(CONFLICT, stock.restoreSale("H-01", differentQuantity, "RF-01"));
+
+            assertOriginalRestorationPreserved(stock);
+        }
+
+        @Test
+        @DisplayName("다른 판매에 같은 반환 ID를 쓰면 충돌하고 새 ID로 복구할 수 있다")
+        void rejectsReuseOfReturnIdAcrossHolds() {
+            sellSecondHold(stock);
+            restoreOriginal();
+
+            assertEquals(CONFLICT, stock.restoreSale("H-02", SECOND_RETURN_TARGET, "RF-01"));
+            assertBalance(stock, 10, 8, 0, 2);
+            assertEquals(RESTORED, stock.restoreSale("H-02", SECOND_RETURN_TARGET, "RF-02"));
+            assertOriginalRestorationPreserved(stock);
+        }
+
+        @Test
+        @DisplayName("다른 반환 ID로 두 판매를 각각 복구한다")
+        void restoresIndependentSales() {
+            sellSecondHold(stock);
+
+            assertEquals(RESTORED, stock.restoreSale("H-01", RETURN_TARGET, "RF-01"));
+            assertBalance(stock, 10, 8, 0, 2);
+            assertEquals(RESTORED, stock.restoreSale("H-02", SECOND_RETURN_TARGET, "RF-02"));
+            assertBalance(stock, 10, 10, 0, 0);
+        }
+
+        @Test
+        @DisplayName("선점 ID가 없으면 거절한다")
+        void rejectsMissingHoldId() {
+            assertThrows(NullPointerException.class, () -> stock.restoreSale(null, RETURN_TARGET, "RF-01"));
+
+            assertSaleCanStillBeRestored();
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"", "   "})
+        @DisplayName("선점 ID가 비어 있거나 공백으로만 이루어지면 거절한다")
+        void rejectsBlankHoldId(String holdId) {
+            assertThrows(IllegalArgumentException.class, () -> stock.restoreSale(holdId, RETURN_TARGET, "RF-01"));
+
+            assertSaleCanStillBeRestored();
+        }
+
+        @Test
+        @DisplayName("선점 대상이 없으면 거절한다")
+        void rejectsMissingTarget() {
+            assertThrows(NullPointerException.class, () -> stock.restoreSale("H-01", null, "RF-01"));
+
+            assertSaleCanStillBeRestored();
+        }
+
+        @Test
+        @DisplayName("반환 ID가 없으면 거절한다")
+        void rejectsMissingReturnId() {
+            assertThrows(NullPointerException.class, () -> stock.restoreSale("H-01", RETURN_TARGET, null));
+
+            assertSaleCanStillBeRestored();
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"", "   "})
+        @DisplayName("반환 ID가 비어 있거나 공백으로만 이루어지면 거절한다")
+        void rejectsBlankReturnId(String returnId) {
+            assertThrows(IllegalArgumentException.class, () -> stock.restoreSale("H-01", RETURN_TARGET, returnId));
+
+            assertSaleCanStillBeRestored();
+        }
+
+        @Test
+        @DisplayName("복구 이후 다른 예매가 가용 재고 10장 전체를 선점할 수 있다")
+        void holdsAllRestoredTickets() {
+            restoreOriginal();
+            HoldTarget next = target("R-03", 10);
+
+            assertHold(stock.holdAll("H-03", next), Status.HELD, "H-03", next);
+            assertBalance(stock, 10, 0, 10, 0);
+        }
+
+        private void restoreOriginal() {
+            assertEquals(RESTORED, stock.restoreSale("H-01", RETURN_TARGET, "RF-01"));
+        }
+
+        private void assertSaleCanStillBeRestored() {
+            assertBalance(stock, 10, 7, 0, 3);
+            restoreOriginal();
+            assertBalance(stock, 10, 10, 0, 0);
+        }
+    }
+
+    @Nested
+    @DisplayName("판매 재고 복구 이력")
+    class RestorationHistory {
+        private final TicketStock stock = stockWithSoldReturnHold();
+
+        @BeforeEach
+        void restoreOriginalSale() {
+            assertEquals(RESTORED, stock.restoreSale("H-01", RETURN_TARGET, "RF-01"));
+        }
+
+        @Test
+        @DisplayName("복구 후에도 같은 선점 요청은 최초 ID와 대상을 반환한다")
+        void replaysOriginalHold() {
+            HoldResult replay = stock.holdAll("H-01", target("R-01", 3));
+
+            assertHold(replay, Status.ALREADY_HELD, "H-01", RETURN_TARGET);
+            assertOriginalRestorationPreserved(stock);
+        }
+
+        @Test
+        @DisplayName("복구 후 같은 선택에 다른 선점 ID를 등록하면 충돌한다")
+        void rejectsNewHoldIdForSameSelection() {
+            HoldResult conflict = stock.holdAll("H-03", RETURN_TARGET);
+
+            assertFailure(conflict, Status.CONFLICT);
+            assertOriginalRestorationPreserved(stock);
+        }
+
+        @Test
+        @DisplayName("복구 후 늦은 판매 확정은 이미 판매 확정한 요청으로 판정한다")
+        void recognizesLateSaleConfirmation() {
+            assertEquals(ALREADY_SOLD, stock.confirmSale("H-01", RETURN_TARGET));
+
+            assertOriginalRestorationPreserved(stock);
+        }
+
+        @Test
+        @DisplayName("복구 후 늦은 선점 해제는 충돌한다")
+        void rejectsLateRelease() {
+            assertEquals(CONFLICT, stock.release("H-01", RETURN_TARGET));
+
+            assertOriginalRestorationPreserved(stock);
+        }
+    }
+
+    private static TicketStock stockWithReturnHold() {
+        TicketStock stock = openStock(10);
+        assertHold(stock.holdAll("H-01", RETURN_TARGET), Status.HELD, "H-01", RETURN_TARGET);
+        return stock;
+    }
+
+    private static TicketStock stockWithSoldReturnHold() {
+        TicketStock stock = stockWithReturnHold();
+        assertEquals(SOLD, stock.confirmSale("H-01", RETURN_TARGET));
+        return stock;
+    }
+
+    private static void sellSecondHold(TicketStock stock) {
+        assertHold(stock.holdAll("H-02", SECOND_RETURN_TARGET), Status.HELD, "H-02", SECOND_RETURN_TARGET);
+        assertEquals(SOLD, stock.confirmSale("H-02", SECOND_RETURN_TARGET));
+    }
+
+    private static void assertOriginalRestorationPreserved(TicketStock stock) {
+        assertBalance(stock, 10, 10, 0, 0);
+        assertEquals(ALREADY_RESTORED, stock.restoreSale("H-01", RETURN_TARGET, "RF-01"));
+        assertBalance(stock, 10, 10, 0, 0);
     }
 
     private static TicketStock stockWithHold() {
