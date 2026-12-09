@@ -12,12 +12,20 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import static com.example.ticketing.availability.inventory.domain.model.HoldTransitionResult.ALREADY_RELEASED;
+import static com.example.ticketing.availability.inventory.domain.model.HoldTransitionResult.ALREADY_SOLD;
+import static com.example.ticketing.availability.inventory.domain.model.HoldTransitionResult.CONFLICT;
+import static com.example.ticketing.availability.inventory.domain.model.HoldTransitionResult.NOT_FOUND;
+import static com.example.ticketing.availability.inventory.domain.model.HoldTransitionResult.RELEASED;
+import static com.example.ticketing.availability.inventory.domain.model.HoldTransitionResult.SOLD;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 @DisplayName("회차 재고")
 class TicketStockTest {
+    private static final HoldTarget ORIGINAL = target("B-01", 3);
+
     @Nested
     @DisplayName("개설")
     class Open {
@@ -207,6 +215,293 @@ class TicketStockTest {
 
             assertBalance(stock, 10, 10, 0);
         }
+    }
+
+    @Nested
+    @DisplayName("판매 확정")
+    class ConfirmSale {
+        private final TicketStock stock = stockWithHold();
+
+        @Test
+        @DisplayName("선점 3장 전량을 이동한다")
+        void movesAllHeldTickets() {
+            assertEquals(SOLD, stock.confirmSale("H-01", ORIGINAL));
+
+            assertBalance(stock, 10, 7, 0, 3);
+        }
+
+        @Test
+        @DisplayName("같은 처리를 반복해도 재고를 한 번만 변경한다")
+        void replaysCompletedTransition() {
+            assertEquals(SOLD, stock.confirmSale("H-01", ORIGINAL));
+
+            assertEquals(ALREADY_SOLD, stock.confirmSale("H-01", ORIGINAL));
+            assertBalance(stock, 10, 7, 0, 3);
+        }
+
+        @Test
+        @DisplayName("반대 처리가 끝났으면 충돌하고 확정된 결과를 보존한다")
+        void rejectsOppositeTerminalState() {
+            assertEquals(RELEASED, stock.release("H-01", ORIGINAL));
+
+            assertEquals(CONFLICT, stock.confirmSale("H-01", ORIGINAL));
+            assertBalance(stock, 10, 10, 0, 0);
+            assertEquals(ALREADY_RELEASED, stock.release("H-01", ORIGINAL));
+            assertBalance(stock, 10, 10, 0, 0);
+        }
+
+        @Test
+        @DisplayName("등록되지 않은 선점 ID면 원래 선점을 보존한다")
+        void rejectsUnknownHold() {
+            assertEquals(NOT_FOUND, stock.confirmSale("H-404", ORIGINAL));
+
+            assertHoldUnchanged();
+        }
+
+        @ParameterizedTest(name = "{0} 변경")
+        @CsvSource({
+                "회차, S-02, B-01, 1, 3",
+                "예매, S-01, B-02, 1, 3",
+                "선택 버전, S-01, B-01, 2, 3",
+                "장수, S-01, B-01, 1, 2"
+        })
+        @DisplayName("선점 대상의 한 항목이라도 다르면 충돌한다")
+        void rejectsDifferentTarget(String changedField, String screeningId, String bookingId,
+                                    long selectionVersion, int quantity) {
+            HoldTarget different = new HoldTarget(screeningId, bookingId, selectionVersion,
+                    new TicketQuantity(quantity));
+
+            assertEquals(CONFLICT, stock.confirmSale("H-01", different));
+            assertHoldUnchanged();
+        }
+
+        @Test
+        @DisplayName("선점 ID가 없으면 거절한다")
+        void rejectsMissingHoldId() {
+            assertThrows(NullPointerException.class, () -> stock.confirmSale(null, ORIGINAL));
+
+            assertHoldUnchanged();
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"", "   "})
+        @DisplayName("선점 ID가 비어 있거나 공백뿐이면 거절한다")
+        void rejectsBlankHoldId(String holdId) {
+            assertThrows(IllegalArgumentException.class, () -> stock.confirmSale(holdId, ORIGINAL));
+
+            assertHoldUnchanged();
+        }
+
+        @Test
+        @DisplayName("선점 대상이 없으면 거절한다")
+        void rejectsMissingTarget() {
+            assertThrows(NullPointerException.class, () -> stock.confirmSale("H-01", null));
+
+            assertHoldUnchanged();
+        }
+
+        @Test
+        @DisplayName("이미 처리했어도 다른 대상이면 중복 처리로 판정하지 않는다")
+        void rejectsDifferentTargetAfterCompletion() {
+            assertEquals(SOLD, stock.confirmSale("H-01", ORIGINAL));
+            HoldTarget different = target("B-01", 2);
+
+            assertEquals(CONFLICT, stock.confirmSale("H-01", different));
+            assertBalance(stock, 10, 7, 0, 3);
+            assertEquals(ALREADY_SOLD, stock.confirmSale("H-01", ORIGINAL));
+            assertBalance(stock, 10, 7, 0, 3);
+        }
+
+        private void assertHoldUnchanged() {
+            assertBalance(stock, 10, 7, 3);
+            assertEquals(SOLD, stock.confirmSale("H-01", ORIGINAL));
+            assertBalance(stock, 10, 7, 0, 3);
+        }
+    }
+
+    @Nested
+    @DisplayName("선점 해제")
+    class Release {
+        private final TicketStock stock = stockWithHold();
+
+        @Test
+        @DisplayName("선점 3장 전량을 이동한다")
+        void movesAllHeldTickets() {
+            assertEquals(RELEASED, stock.release("H-01", ORIGINAL));
+
+            assertBalance(stock, 10, 10, 0, 0);
+        }
+
+        @Test
+        @DisplayName("같은 처리를 반복해도 재고를 한 번만 변경한다")
+        void replaysCompletedTransition() {
+            assertEquals(RELEASED, stock.release("H-01", ORIGINAL));
+
+            assertEquals(ALREADY_RELEASED, stock.release("H-01", ORIGINAL));
+            assertBalance(stock, 10, 10, 0, 0);
+        }
+
+        @Test
+        @DisplayName("반대 처리가 끝났으면 충돌하고 확정된 결과를 보존한다")
+        void rejectsOppositeTerminalState() {
+            assertEquals(SOLD, stock.confirmSale("H-01", ORIGINAL));
+
+            assertEquals(CONFLICT, stock.release("H-01", ORIGINAL));
+            assertBalance(stock, 10, 7, 0, 3);
+            assertEquals(ALREADY_SOLD, stock.confirmSale("H-01", ORIGINAL));
+            assertBalance(stock, 10, 7, 0, 3);
+        }
+
+        @Test
+        @DisplayName("등록되지 않은 선점 ID면 원래 선점을 보존한다")
+        void rejectsUnknownHold() {
+            assertEquals(NOT_FOUND, stock.release("H-404", ORIGINAL));
+
+            assertHoldUnchanged();
+        }
+
+        @ParameterizedTest(name = "{0} 변경")
+        @CsvSource({
+                "회차, S-02, B-01, 1, 3",
+                "예매, S-01, B-02, 1, 3",
+                "선택 버전, S-01, B-01, 2, 3",
+                "장수, S-01, B-01, 1, 2"
+        })
+        @DisplayName("선점 대상의 한 항목이라도 다르면 충돌한다")
+        void rejectsDifferentTarget(String changedField, String screeningId, String bookingId,
+                                    long selectionVersion, int quantity) {
+            HoldTarget different = new HoldTarget(screeningId, bookingId, selectionVersion,
+                    new TicketQuantity(quantity));
+
+            assertEquals(CONFLICT, stock.release("H-01", different));
+            assertHoldUnchanged();
+        }
+
+        @Test
+        @DisplayName("선점 ID가 없으면 거절한다")
+        void rejectsMissingHoldId() {
+            assertThrows(NullPointerException.class, () -> stock.release(null, ORIGINAL));
+
+            assertHoldUnchanged();
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"", "   "})
+        @DisplayName("선점 ID가 비어 있거나 공백뿐이면 거절한다")
+        void rejectsBlankHoldId(String holdId) {
+            assertThrows(IllegalArgumentException.class, () -> stock.release(holdId, ORIGINAL));
+
+            assertHoldUnchanged();
+        }
+
+        @Test
+        @DisplayName("선점 대상이 없으면 거절한다")
+        void rejectsMissingTarget() {
+            assertThrows(NullPointerException.class, () -> stock.release("H-01", null));
+
+            assertHoldUnchanged();
+        }
+
+        @Test
+        @DisplayName("이미 처리했어도 다른 대상이면 중복 처리로 판정하지 않는다")
+        void rejectsDifferentTargetAfterCompletion() {
+            assertEquals(RELEASED, stock.release("H-01", ORIGINAL));
+            HoldTarget different = target("B-02", 3);
+
+            assertEquals(CONFLICT, stock.release("H-01", different));
+            assertBalance(stock, 10, 10, 0, 0);
+            assertEquals(ALREADY_RELEASED, stock.release("H-01", ORIGINAL));
+            assertBalance(stock, 10, 10, 0, 0);
+        }
+
+        private void assertHoldUnchanged() {
+            assertBalance(stock, 10, 7, 3);
+            assertEquals(RELEASED, stock.release("H-01", ORIGINAL));
+            assertBalance(stock, 10, 10, 0, 0);
+        }
+    }
+
+
+    @Nested
+    @DisplayName("완료한 선점 이력")
+    class HoldHistory {
+        @ParameterizedTest(name = "{0} 후 재전송")
+        @CsvSource({"SOLD, 7, 3, ALREADY_SOLD", "RELEASED, 10, 0, ALREADY_RELEASED"})
+        @DisplayName("같은 선점 요청에는 최초 ID와 대상을 반환하고 완료 상태를 유지한다")
+        void replaysOriginalHold(HoldTransitionResult completed, int available, int sold,
+                                 HoldTransitionResult expectedReplay) {
+            TicketStock stock = stockWithHold();
+            assertEquals(completed, completeHold(stock, completed));
+
+            HoldResult replay = stock.holdAll("H-01", target("B-01", 3));
+
+            assertHold(replay, Status.ALREADY_HELD, "H-01", ORIGINAL);
+            assertBalance(stock, 10, available, 0, sold);
+            assertEquals(expectedReplay, completeHold(stock, completed));
+            assertBalance(stock, 10, available, 0, sold);
+        }
+
+        @ParameterizedTest(name = "{0} 후 새 ID")
+        @CsvSource({"SOLD, 7, 3, ALREADY_SOLD", "RELEASED, 10, 0, ALREADY_RELEASED"})
+        @DisplayName("같은 선택에 다른 선점 ID를 등록하면 충돌한다")
+        void rejectsNewHoldIdForSameSelection(HoldTransitionResult completed, int available, int sold,
+                                             HoldTransitionResult expectedReplay) {
+            TicketStock stock = stockWithHold();
+            assertEquals(completed, completeHold(stock, completed));
+
+            HoldResult conflict = stock.holdAll("H-03", ORIGINAL);
+
+            assertFailure(conflict, Status.CONFLICT);
+            assertBalance(stock, 10, available, 0, sold);
+            assertEquals(expectedReplay, completeHold(stock, completed));
+            assertBalance(stock, 10, available, 0, sold);
+        }
+
+        @Test
+        @DisplayName("첫 선점을 판매하고 둘째 선점을 해제하면 각 선점의 장수만 옮긴다")
+        void sellsFirstAndReleasesSecond() {
+            TicketStock stock = stockWithHold();
+            HoldTarget second = target("B-02", 2);
+            assertHold(stock.holdAll("H-02", second), Status.HELD, "H-02", second);
+
+            assertEquals(SOLD, stock.confirmSale("H-01", ORIGINAL));
+            assertBalance(stock, 10, 5, 2, 3);
+            assertEquals(RELEASED, stock.release("H-02", second));
+            assertBalance(stock, 10, 7, 0, 3);
+        }
+
+        @Test
+        @DisplayName("첫 선점을 해제하고 둘째 선점을 판매하면 각 선점의 장수만 옮긴다")
+        void releasesFirstAndSellsSecond() {
+            TicketStock stock = stockWithHold();
+            HoldTarget second = target("B-02", 2);
+            assertHold(stock.holdAll("H-02", second), Status.HELD, "H-02", second);
+
+            assertEquals(RELEASED, stock.release("H-01", ORIGINAL));
+            assertBalance(stock, 10, 8, 2, 0);
+            assertEquals(SOLD, stock.confirmSale("H-02", second));
+            assertBalance(stock, 10, 8, 0, 2);
+        }
+
+        private HoldTransitionResult completeHold(TicketStock stock, HoldTransitionResult completed) {
+            return switch (completed) {
+                case SOLD -> stock.confirmSale("H-01", ORIGINAL);
+                case RELEASED -> stock.release("H-01", ORIGINAL);
+                default -> throw new IllegalArgumentException();
+            };
+        }
+    }
+
+    private static TicketStock stockWithHold() {
+        TicketStock stock = openStock(10);
+        assertHold(stock.holdAll("H-01", ORIGINAL), Status.HELD, "H-01", ORIGINAL);
+        return stock;
+    }
+
+    private static void assertBalance(TicketStock stock, int total, int available, int held, int sold) {
+        StockBalance expected = new StockBalance(new TicketQuantity(total), new TicketQuantity(available),
+                new TicketQuantity(held), new TicketQuantity(sold));
+        assertEquals(expected, stock.balance());
     }
 
     private static TicketStock openStock(int total) {

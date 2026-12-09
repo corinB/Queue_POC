@@ -28,6 +28,7 @@ class HoldTest {
 
             assertEquals("H-01", hold.holdId());
             assertEquals(target, hold.target());
+            assertEquals(Hold.Status.HELD, hold.status());
         }
 
         @Test
@@ -49,7 +50,6 @@ class HoldTest {
             assertThrows(NullPointerException.class, () -> new Hold("H-01", null));
         }
     }
-
     @Nested
     @DisplayName("대상 일치")
     class Matches {
@@ -79,4 +79,43 @@ class HoldTest {
             assertFalse(hold.matches(differentTarget));
         }
     }
+
+    @Nested
+    @DisplayName("선점 상태 전이")
+    class Transition {
+        @ParameterizedTest(name = "{0} 상태에서 판매 확정")
+        @CsvSource({"HELD, SOLD, SOLD", "SOLD, ALREADY_SOLD, SOLD", "RELEASED, CONFLICT, RELEASED"})
+        @DisplayName("판매 확정의 결과와 상태가 이전 선점 상태에 따라 결정된다")
+        void confirmsSale(Hold.Status starting, HoldTransitionResult expected, Hold.Status ending) {
+            Hold hold = holdInState(starting);
+
+            assertEquals(expected, hold.confirmSale());
+            assertEquals(ending, hold.status());
+            assertEquals("H-01", hold.holdId());
+            assertEquals(target, hold.target());
+        }
+
+        @ParameterizedTest(name = "{0} 상태에서 선점 해제")
+        @CsvSource({"HELD, RELEASED, RELEASED", "SOLD, CONFLICT, SOLD", "RELEASED, ALREADY_RELEASED, RELEASED"})
+        @DisplayName("선점 해제의 결과와 상태가 이전 선점 상태에 따라 결정된다")
+        void releases(Hold.Status starting, HoldTransitionResult expected, Hold.Status ending) {
+            Hold hold = holdInState(starting);
+
+            assertEquals(expected, hold.release());
+            assertEquals(ending, hold.status());
+            assertEquals("H-01", hold.holdId());
+            assertEquals(target, hold.target());
+        }
+
+        private Hold holdInState(Hold.Status starting) {
+            Hold hold = new Hold("H-01", target);
+            switch (starting) {
+                case HELD -> { }
+                case SOLD -> hold.confirmSale();
+                case RELEASED -> hold.release();
+            }
+            return hold;
+        }
+    }
+
 }
