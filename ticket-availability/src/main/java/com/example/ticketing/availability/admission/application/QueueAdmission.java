@@ -3,6 +3,8 @@ package com.example.ticketing.availability.admission.application;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Collections;
+import java.util.List;
 import java.util.UUID;
 
 import com.example.ticketing.availability.admission.domain.vo.QueueExpiry;
@@ -22,6 +24,8 @@ public class QueueAdmission {
     private final ObjectProvider<AdmittedEntryWithdrawal> withdrawal;
     private final Duration requestTolerance;
     private final Clock clock;
+    private final AdmissionEntryWindow<AdmissionOperations.EntryCandidate, AdmissionOperations.Result> entryWindow =
+            new AdmissionEntryWindow<>();
 
     public QueueAdmission(AdmissionOperations operations, ScreeningRepository screenings,
                           ScreeningRegistrationStore opening, AdmittedEntryReader entries,
@@ -61,14 +65,37 @@ public class QueueAdmission {
         if (!"HEARTBEAT".equals(heartbeat.code())) {
             return heartbeat;
         }
-        var closesAt = operations.closesAt(heartbeat.entry().screeningId());
+        String screeningId = heartbeat.entry().screeningId();
+        var candidate = new AdmissionOperations.EntryCandidate(entryId, buyerId, token, key, id(), id());
+        if (heartbeat.windowEligible()) {
+            return entryWindow.submit(screeningId, candidate, candidates -> admitBatch(screeningId, candidates),
+                    () -> admit(screeningId, candidate));
+        }
+        return admit(screeningId, candidate);
+    }
+
+    private AdmissionOperations.Result admit(String screeningId, AdmissionOperations.EntryCandidate candidate) {
+        var closesAt = operations.closesAt(screeningId);
         if (closesAt.isEmpty()) {
             return failure("UNAVAILABLE");
         }
         Instant admittedAt = clock.instant();
-        Instant deadline = admittedAt.isBefore(closesAt.get())
-                ? AdmissionTimes.purchaseDeadline(admittedAt, closesAt.get()) : admittedAt;
-        return operations.admit(entryId, buyerId, token, key, id(), id(), admittedAt, deadline);
+        return operations.admit(candidate.entryId(), candidate.buyerId(), candidate.token(), candidate.idempotencyKey(),
+                candidate.reservationId(), candidate.orderId(), admittedAt, deadline(admittedAt, closesAt.get()));
+    }
+
+    private List<AdmissionOperations.Result> admitBatch(String screeningId,
+                                                        List<AdmissionOperations.EntryCandidate> candidates) {
+        var closesAt = operations.closesAt(screeningId);
+        if (closesAt.isEmpty()) {
+            return Collections.nCopies(candidates.size(), failure("UNAVAILABLE"));
+        }
+        Instant admittedAt = clock.instant();
+        return operations.admitBatch(screeningId, candidates, admittedAt, deadline(admittedAt, closesAt.get()));
+    }
+
+    private static Instant deadline(Instant admittedAt, Instant closesAt) {
+        return admittedAt.isBefore(closesAt) ? AdmissionTimes.purchaseDeadline(admittedAt, closesAt) : admittedAt;
     }
 
     public AdmissionOperations.Result withdraw(String entryId, String buyerId, String token) {
