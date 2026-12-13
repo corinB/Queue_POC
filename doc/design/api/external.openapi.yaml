@@ -47,7 +47,8 @@ paths:
       description: >-
         C05. 같은 회차의 활성 신청은 대기 한도에 도달해도 기존 번호를 반환한다. 다른 회차에 활성 신청이 있거나 한도가 가득 차면 409를 반환한다. 1·2단계 대기 담당은
         ticket-availability, 3단계는 booking이다. 공개 경로와 요청 헤더는 동일하다. 권장 간격 기능이 켜진 3단계에서 새 신청(201)과 기존 신청(200)이
-        WAITING이면 응답의 entry에 nextPollAfterMs 5000을 담는다.
+        WAITING이면 응답의 entry에 nextPollAfterMs 5000을 담는다. Redis 직접 확인 구성에서 Booking 회차 등록이 없으면 404를 반환한다. 회차는 등록됐고
+        개설 확정 근거나 현재 재고가 확인되지 않은 경우 신규 신청에 503을 반환한다.
       responses:
         "200":
           description: "같은 회차의 기존 신청과 대기 토큰"

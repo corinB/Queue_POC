@@ -382,8 +382,8 @@ paths:
       operationId: getScreeningReadiness
       summary: "회차 예매 준비 확인"
       description: >-
-        3단계 booking → ticket-availability. 일정과 재고 준비를 확인하고 booking이 자기 정원 준비 결과와 함께 접수·입장 가능 여부를 판단한다. booking은 긍정·부정 준비 결과를
-        캐시하지 않는다. 일반 순번 조회는 이 경로를 호출하지 않는다.
+        ticket-availability가 보관한 일정과 재고의 준비 상태를 확인한다. Redis 직접 확인을 적용한 신규 대기 가입은
+        Booking의 Lua에서 Redis에 기록된 개설 확정 근거와 현재 재고를 함께 확인한다.
       responses:
         "200":
           description: "현재 결과"
