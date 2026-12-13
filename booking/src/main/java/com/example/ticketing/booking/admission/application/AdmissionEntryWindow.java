@@ -1,153 +1,112 @@
 package com.example.ticketing.booking.admission.application;
 
+import reactor.core.publisher.Mono;
+import reactor.core.publisher.Sinks;
+import reactor.core.scheduler.Scheduler;
+import reactor.core.scheduler.Schedulers;
+
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.locks.Condition;
-import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Function;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 
 public final class AdmissionEntryWindow<C, R> {
-
-    private static final long COLLECTION_NANOS = TimeUnit.MILLISECONDS.toNanos(5);
+    private static final long COLLECTION_NANOS = Duration.ofMillis(5).toNanos();
     private static final int SCREENING_LIMIT = 10;
     private static final int JVM_LIMIT = 64;
 
     private final LongSupplier nanoTime;
-    private final ReentrantLock lock = new ReentrantLock();
-    private final Map<String, Window<C, R>> windows = new HashMap<>();
+    private final Scheduler timer;
+    private final Object lock = new Object();
+    private final Map<String, Window> windows = new HashMap<>();
     private int pending;
 
     public AdmissionEntryWindow() {
-        this(System::nanoTime);
+        this(System::nanoTime, Schedulers.parallel());
     }
 
-    AdmissionEntryWindow(LongSupplier nanoTime) {
+    AdmissionEntryWindow(LongSupplier nanoTime, Scheduler timer) {
         this.nanoTime = nanoTime;
+        this.timer = timer;
     }
 
-    public R submit(String screeningId, C candidate, Function<List<C>, List<R>> batch, Supplier<R> single) {
-        var enrollment = collect(screeningId, candidate);
-        if (enrollment == null) {
-            return single.get();
-        }
-        if (enrollment.leader()) {
-            dispatch(screeningId, enrollment.window(), batch);
-        }
-        try {
-            return enrollment.entry().result().join();
-        } catch (CompletionException failure) {
-            if (failure.getCause() instanceof Error error) {
-                throw error;
-            }
-            throw (RuntimeException) failure.getCause();
-        }
-    }
-
-    private Enrollment<C, R> collect(String screeningId, C candidate) {
-        lock.lock();
-        try {
-            if (pending >= JVM_LIMIT) {
-                return null;
-            }
-
-            long now = nanoTime.getAsLong();
-            var window = windows.get(screeningId);
-            boolean leader = window == null;
-            if (leader) {
-                window = new Window<>(now + COLLECTION_NANOS, lock.newCondition());
-                windows.put(screeningId, window);
-            } else if (window.dispatching || window.deadline - now <= 0 || window.entries.size() == SCREENING_LIMIT) {
-                return null;
-            }
-
-            var entry = new Entry<C, R>(candidate, new CompletableFuture<>());
-            window.entries.add(entry);
-            pending++;
-            if (window.entries.size() == SCREENING_LIMIT) {
-                window.full.signal();
-            }
-            return new Enrollment<>(window, entry, leader);
-        } finally {
-            lock.unlock();
-        }
-    }
-
-    private void dispatch(String screeningId, Window<C, R> window, Function<List<C>, List<R>> batch) {
-        boolean interrupted = false;
-        try {
-            lock.lock();
-            try {
-                while (window.entries.size() < SCREENING_LIMIT) {
-                    long remaining = window.deadline - nanoTime.getAsLong();
-                    if (remaining <= 0) {
-                        break;
+    public Mono<R> submit(String screeningId, C candidate, Function<List<C>, Mono<List<R>>> batch,
+                          Supplier<Mono<R>> single) {
+        return Mono.defer(() -> {
+            Window window;
+            int index;
+            synchronized (lock) {
+                long now = nanoTime.getAsLong();
+                var current = windows.get(screeningId);
+                if (pending >= JVM_LIMIT || (current != null && !current.acceptsCandidates(now))) {
+                    window = null;
+                    index = -1;
+                } else {
+                    window = current == null ? new Window(screeningId, now + COLLECTION_NANOS, batch) : current;
+                    if (current == null) {
+                        windows.put(screeningId, window);
                     }
-                    try {
-                        window.full.awaitNanos(remaining);
-                    } catch (InterruptedException ignored) {
-                        interrupted = true;
-                    }
+                    index = window.candidates.size();
+                    window.candidates.add(candidate);
+                    pending++;
                 }
-                window.dispatching = true;
-            } finally {
-                lock.unlock();
             }
 
-            // The window is closed, so enrollment order remains stable for response mapping.
-            var candidates = window.entries.stream().map(Entry::candidate).toList();
-            var results = List.copyOf(batch.apply(candidates));
+            if (window == null) {
+                return single.get();
+            }
+            if (index == SCREENING_LIMIT - 1) {
+                window.full.tryEmitEmpty();
+            }
+            return window.results.map(results -> results.get(index));
+        });
+    }
+
+    private Mono<List<R>> dispatch(Window window, Function<List<C>, Mono<List<R>>> batch) {
+        synchronized (lock) {
+            window.dispatching = true;
+        }
+        var candidates = List.copyOf(window.candidates);
+        return batch.apply(candidates).map(results -> {
             if (results.size() != candidates.size()) {
                 throw new IllegalStateException("Unexpected entry batch response size");
             }
-            release(screeningId, window);
-            for (int index = 0; index < results.size(); index++) {
-                window.entries.get(index).result().complete(results.get(index));
-            }
-        } catch (RuntimeException | Error failure) {
-            release(screeningId, window);
-            var completionFailure = new CompletionException(failure);
-            window.entries.forEach(entry -> entry.result().completeExceptionally(completionFailure));
-        } finally {
-            if (interrupted) {
-                Thread.currentThread().interrupt();
-            }
-        }
+            return List.copyOf(results);
+        }).switchIfEmpty(Mono.error(() -> new IllegalStateException("Missing entry batch response")));
     }
 
-    private void release(String screeningId, Window<C, R> window) {
-        lock.lock();
-        try {
+    private void release(String screeningId, Window window) {
+        synchronized (lock) {
             if (windows.remove(screeningId, window)) {
-                pending -= window.entries.size();
+                pending -= window.candidates.size();
             }
-        } finally {
-            lock.unlock();
         }
     }
 
-    private static final class Window<C, R> {
-
+    private final class Window {
         private final long deadline;
-        private final Condition full;
-        private final List<Entry<C, R>> entries = new ArrayList<>(SCREENING_LIMIT);
+        private final List<C> candidates = new ArrayList<>(SCREENING_LIMIT);
+        private final Sinks.One<Void> full = Sinks.one();
+        private final Mono<List<R>> results;
         private boolean dispatching;
 
-        private Window(long deadline, Condition full) {
+        private Window(String screeningId, long deadline, Function<List<C>, Mono<List<R>>> batch) {
             this.deadline = deadline;
-            this.full = full;
+            Mono<Void> timeout = Mono.defer(() ->
+                    Mono.delay(Duration.ofNanos(Math.max(0, deadline - nanoTime.getAsLong())), timer).then());
+            results = Mono.firstWithSignal(full.asMono(), timeout)
+                    .then(Mono.defer(() -> dispatch(this, batch)))
+                    .doOnSuccess(ignored -> release(screeningId, this))
+                    .doOnError(ignored -> release(screeningId, this))
+                    .cache(); // Redis completion belongs to the window, even if a requester disconnects.
         }
-    }
 
-    private record Entry<C, R>(C candidate, CompletableFuture<R> result) {
-    }
-
-    private record Enrollment<C, R>(Window<C, R> window, Entry<C, R> entry, boolean leader) {
+        private boolean acceptsCandidates(long now) {
+            return !dispatching && deadline - now > 0 && candidates.size() < SCREENING_LIMIT;
+        }
     }
 }

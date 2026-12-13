@@ -1,5 +1,7 @@
 package com.example.ticketing.booking.admission.application;
 
+import reactor.core.publisher.Mono;
+
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
@@ -26,32 +28,32 @@ public interface AdmissionStore {
 
     String register(Schedule schedule);
 
-    Result join(String entryId, String token, String buyerId, String screeningId, String key, Instant now,
-                Instant expiresAt, boolean ready);
+    Mono<Result> join(String entryId, String token, String buyerId, String screeningId, String key, Instant now,
+                      Instant expiresAt);
 
-    Result get(String entryId, String buyerId, String token, Instant now);
+    Mono<Result> get(String entryId, String buyerId, String token, Instant now);
 
-    Result heartbeat(Candidate candidate, Instant requestedAt, Instant now, Instant expiresAt);
+    Mono<Result> heartbeat(Candidate candidate, Instant requestedAt, Instant now, Instant expiresAt);
 
-    Result prepare(Candidate candidate, Instant now);
+    Mono<Result> prepare(Candidate candidate, Instant now);
 
-    List<Result> prepareBatch(String screeningId, List<Candidate> candidates, Instant now);
+    Mono<List<Result>> prepareBatch(String screeningId, List<Candidate> candidates, Instant now);
 
-    Result finishPoll(Candidate candidate, Instant now);
+    Mono<Result> finishPoll(Candidate candidate, Instant now);
 
-    Result withdraw(String entryId, String buyerId, String token, Instant now);
+    Mono<Result> withdraw(String entryId, String buyerId, String token, Instant now);
 
     List<String> due(Instant now, int limit);
 
-    Optional<Work> work(String entryId, Instant now);
+    Mono<Optional<Work>> work(String entryId, Instant now);
 
-    Optional<Work> requestConfirmation(String entryId, Instant now);
+    Mono<Optional<Work>> requestConfirmation(String entryId, Instant now);
 
-    boolean confirmed(Work work, String reservationId, Instant admittedAt, Instant deadline, Instant now);
+    Mono<Boolean> confirmed(Work work, String reservationId, Instant admittedAt, Instant deadline, Instant now);
 
-    boolean closed(Work work, Instant now);
+    Mono<Boolean> closed(Work work, Instant now);
 
-    void cancellationHandedOff(Work work, Instant now);
+    Mono<Void> cancellationHandedOff(Work work, Instant now);
 
-    void retry(Work work, Instant retryAt);
+    Mono<Void> retry(Work work, Instant retryAt);
 }

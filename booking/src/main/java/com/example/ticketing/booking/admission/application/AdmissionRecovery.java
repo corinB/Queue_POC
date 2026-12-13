@@ -11,6 +11,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataAccessException;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
+import reactor.core.publisher.Mono;
 
 @Component
 public class AdmissionRecovery {
@@ -34,61 +35,65 @@ public class AdmissionRecovery {
     public void processDue() {
         try {
             for (String entryId : store.due(clock.instant(), BATCH_SIZE)) {
-                recover(entryId, false);
+                // The scheduled thread waits so the fixed delay starts after the whole pass.
+                recover(entryId, false).block();
             }
         } catch (DataAccessException failure) {
             LOG.warn("Admission recovery could not access Redis", failure);
         }
     }
 
-    boolean recover(String entryId, boolean newlyClaimed) {
-        var pending = store.work(entryId, clock.instant());
-        if (pending.isEmpty()) {
-            return true;
-        }
-        Work work = pending.get();
+    Mono<Boolean> recover(String entryId, boolean newlyClaimed) {
+        return store.work(entryId, clock.instant()).flatMap(pending -> pending
+                .map(work -> recover(work, newlyClaimed)).orElseGet(() -> Mono.just(true)));
+    }
+
+    private Mono<Boolean> recover(Work work, boolean newlyClaimed) {
         if ("ADMITTED".equals(work.status())) {
             return handOffCancellation(work);
         }
 
-        Observation result = newlyClaimed && "PREPARING".equals(work.status())
+        Mono<Observation> initial = newlyClaimed && "PREPARING".equals(work.status())
                 ? availability.prepare(work)
                 : availability.lookup(work);
+        return initial.flatMap(result -> recordOutcome(work, result).flatMap(recorded -> {
+            if (recorded) {
+                return recoverCancellationIfNeeded(work.entryId());
+            }
+            return advance(work, result, newlyClaimed)
+                    .flatMap(outcome -> recordOutcome(work, outcome))
+                    .flatMap(complete -> complete ? recoverCancellationIfNeeded(work.entryId())
+                            : store.retry(work, clock.instant().plus(retryDelay)).thenReturn(false));
+        }));
+    }
 
-        if (recordOutcome(work, result)) {
-            return recoverCancellationIfNeeded(work.entryId());
-        }
+    private Mono<Observation> advance(Work work, Observation result, boolean newlyClaimed) {
         if ("PREPARATION_CLOSING".equals(work.status())) {
             if (result.httpStatus() == 200 || result.httpStatus() == 404) {
-                result = availability.close(work);
+                return availability.close(work);
             }
         } else if ("PREPARING".equals(work.status())) {
-            if (!newlyClaimed && result.httpStatus() == 404) {
-                result = availability.prepare(work);
-            }
-            if (result.hasStatus("PREPARED")) {
-                var authorized = store.requestConfirmation(work.entryId(), clock.instant());
-                if (authorized.isPresent()) {
-                    result = availability.confirm(authorized.get());
+            var preparation = !newlyClaimed && result.httpStatus() == 404
+                    ? availability.prepare(work) : Mono.just(result);
+            return preparation.flatMap(state -> {
+                if (!state.hasStatus("PREPARED")) {
+                    return Mono.just(state);
                 }
-            }
+                return store.requestConfirmation(work.entryId(), clock.instant())
+                        .flatMap(authorized -> authorized.map(availability::confirm).orElseGet(() -> Mono.just(state)));
+            });
         }
-
-        if (recordOutcome(work, result)) {
-            return recoverCancellationIfNeeded(work.entryId());
-        }
-        store.retry(work, clock.instant().plus(retryDelay));
-        return false;
+        return Mono.just(result);
     }
 
-    private boolean recoverCancellationIfNeeded(String entryId) {
-        return store.work(entryId, clock.instant())
+    private Mono<Boolean> recoverCancellationIfNeeded(String entryId) {
+        return store.work(entryId, clock.instant()).flatMap(pending -> pending
                 .filter(work -> "ADMITTED".equals(work.status()) && work.cancelRequested())
                 .map(this::handOffCancellation)
-                .orElse(true);
+                .orElseGet(() -> Mono.just(true)));
     }
 
-    private boolean recordOutcome(Work work, Observation result) {
+    private Mono<Boolean> recordOutcome(Work work, Observation result) {
         Instant now = clock.instant();
         if (result.hasStatus("ADMITTED")) {
             var outcome = result.preparation();
@@ -99,19 +104,18 @@ public class AdmissionRecovery {
                         outcome.purchaseDeadline(), now);
             }
         }
-        return result.hasStatus("CLOSED") && store.closed(work, now);
+        return result.hasStatus("CLOSED") ? store.closed(work, now) : Mono.just(false);
     }
 
-    private boolean handOffCancellation(Work work) {
+    private Mono<Boolean> handOffCancellation(Work work) {
         if (!work.cancelRequested()) {
-            return true;
+            return Mono.just(true);
         }
-        int status = availability.abandon(work);
-        if (status == 200 || status == 202) {
-            store.cancellationHandedOff(work, clock.instant());
-            return status == 200;
-        }
-        store.retry(work, clock.instant().plus(retryDelay));
-        return false;
+        return availability.abandon(work).flatMap(status -> {
+            if (status == 200 || status == 202) {
+                return store.cancellationHandedOff(work, clock.instant()).thenReturn(status == 200);
+            }
+            return store.retry(work, clock.instant().plus(retryDelay)).thenReturn(false);
+        });
     }
 }

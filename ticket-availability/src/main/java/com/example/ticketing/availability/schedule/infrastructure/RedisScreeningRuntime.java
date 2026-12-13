@@ -54,6 +54,11 @@ public class RedisScreeningRuntime implements ScreeningRuntime {
     }
 
     @Override
+    public void publishBookingReadiness(String screeningId, int totalQuantity) {
+        redis.opsForValue().set(prefix(screeningId) + ":booking-ready", String.valueOf(totalQuantity));
+    }
+
+    @Override
     public boolean ready(String screeningId) {
         List<String> keys = keys(screeningId);
         return split ? Long.valueOf(1).equals(redis.execute(STOCK_READY, List.of(keys.getFirst())))
@@ -70,7 +75,11 @@ public class RedisScreeningRuntime implements ScreeningRuntime {
     }
 
     private static List<String> keys(String screeningId) {
-        String prefix = "ticket:screening:" + screeningId;
+        String prefix = prefix(screeningId);
         return List.of(prefix + ":stock", prefix + ":admission");
+    }
+
+    private static String prefix(String screeningId) {
+        return "ticket:screening:" + screeningId;
     }
 }

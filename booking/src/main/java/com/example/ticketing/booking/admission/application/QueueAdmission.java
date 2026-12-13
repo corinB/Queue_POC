@@ -9,80 +9,77 @@ import com.example.ticketing.booking.admission.application.AdmissionStore.Result
 import com.example.ticketing.booking.admission.domain.vo.QueueExpiry;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+import reactor.core.publisher.Mono;
 
 @Service
 public class QueueAdmission {
     private final AdmissionStore store;
-    private final AdmissionPreparationGateway availability;
     private final AdmissionRecovery recovery;
     private final Clock clock;
     private final Duration requestTolerance;
     private final AdmissionEntryWindow<Candidate, Result> entryWindow = new AdmissionEntryWindow<>();
 
-    public QueueAdmission(AdmissionStore store, AdmissionPreparationGateway availability, AdmissionRecovery recovery,
+    public QueueAdmission(AdmissionStore store, AdmissionRecovery recovery,
                           Clock clock, @Value("${ticketing.admission.request-tolerance:5s}") Duration requestTolerance) {
         this.store = store;
-        this.availability = availability;
         this.recovery = recovery;
         this.clock = clock;
         this.requestTolerance = requestTolerance;
     }
 
-    public Result join(String screeningId, String buyerId, String key) {
+    public Mono<Result> join(String screeningId, String buyerId, String key) {
         String entryId = UUID.randomUUID().toString();
         String token = UUID.randomUUID().toString();
         Instant now = clock.instant();
-        Result known = store.join(entryId, token, buyerId, screeningId, key, now,
-                QueueExpiry.startingAt(now).value(), false);
-        if (!"NEEDS_READINESS".equals(known.code())) {
-            return known;
-        }
-        boolean ready = availability.ready(screeningId);
-        now = clock.instant();
-        Result finalAttempt = store.join(entryId, token, buyerId, screeningId, key, now,
-                QueueExpiry.startingAt(now).value(), ready);
-        return "NEEDS_READINESS".equals(finalAttempt.code())
-                ? new Result("UNAVAILABLE", null, null, false)
-                : finalAttempt;
+        return store.join(entryId, token, buyerId, screeningId, key, now,
+                QueueExpiry.startingAt(now).value());
     }
 
-    public Result get(String entryId, String buyerId, String token) {
+    public Mono<Result> get(String entryId, String buyerId, String token) {
         return store.get(entryId, buyerId, token, clock.instant());
     }
 
-    public Result poll(String entryId, String buyerId, String token, String key, Instant requestedAt) {
+    public Mono<Result> poll(String entryId, String buyerId, String token, String key, Instant requestedAt) {
         var candidate = new Candidate(entryId, buyerId, token, key);
         Instant receivedAt = clock.instant();
         boolean validTime = Duration.between(requestedAt, receivedAt).abs().compareTo(requestTolerance) <= 0;
         Instant expiry = validTime ? QueueExpiry.startingAt(receivedAt).value() : null;
-        Result result = store.heartbeat(candidate, requestedAt, receivedAt, expiry);
-        boolean attemptingPreparation = "HEARTBEAT".equals(result.code());
-        if (attemptingPreparation) {
+        return store.heartbeat(candidate, requestedAt, receivedAt, expiry)
+                .flatMap(result -> prepare(candidate, result))
+                .flatMap(result -> {
+                    boolean claimed = "CLAIMED".equals(result.code());
+                    if (claimed || "RECOVER".equals(result.code())) {
+                        return recovery.recover(entryId, claimed)
+                                .then(Mono.defer(() -> store.finishPoll(candidate, clock.instant())));
+                    }
+                    return Mono.just(result);
+                });
+    }
+
+    private Mono<Result> prepare(Candidate candidate, Result result) {
+        if ("HEARTBEAT".equals(result.code())) {
             String screeningId = result.entry().screeningId();
-            result = result.windowEligible()
+            return result.windowEligible()
                     ? entryWindow.submit(screeningId, candidate,
                             candidates -> store.prepareBatch(screeningId, candidates, clock.instant()),
                             () -> store.prepare(candidate, clock.instant()))
                     : store.prepare(candidate, clock.instant());
         }
-        boolean claimed = "CLAIMED".equals(result.code());
-        if (claimed || "RECOVER".equals(result.code())) {
-            recovery.recover(entryId, claimed);
-            return store.finishPoll(candidate, clock.instant());
-        }
-        return result;
+        return Mono.just(result);
     }
 
-    public Result withdraw(String entryId, String buyerId, String token) {
-        Result result = store.withdraw(entryId, buyerId, token, clock.instant());
-        if (!"RECOVER".equals(result.code())) {
-            return result;
-        }
-        boolean resolved = recovery.recover(entryId, false);
-        Result current = get(entryId, buyerId, token);
-        if (!resolved && "OK".equals(current.code()) && !"ENDED".equals(current.entry().status())) {
-            return new Result("PENDING", current.entry(), null, false);
-        }
-        return current;
+    public Mono<Result> withdraw(String entryId, String buyerId, String token) {
+        return store.withdraw(entryId, buyerId, token, clock.instant()).flatMap(result -> {
+            if (!"RECOVER".equals(result.code())) {
+                return Mono.just(result);
+            }
+            return recovery.recover(entryId, false).flatMap(resolved ->
+                    get(entryId, buyerId, token).map(current -> {
+                        if (!resolved && "OK".equals(current.code()) && !"ENDED".equals(current.entry().status())) {
+                            return new Result("PENDING", current.entry(), null, false);
+                        }
+                        return current;
+                    }));
+        });
     }
 }

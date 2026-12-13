@@ -3,7 +3,6 @@ package com.example.ticketing.booking.admission.presentation;
 import java.net.URI;
 import java.time.Instant;
 import java.util.Map;
-import java.util.function.Supplier;
 
 import com.example.ticketing.booking.admission.application.AdmissionStore;
 import com.example.ticketing.booking.admission.application.QueueAdmission;
@@ -13,9 +12,6 @@ import jakarta.validation.constraints.NotNull;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataAccessException;
 import org.springframework.http.ResponseEntity;
-import org.springframework.http.converter.HttpMessageNotReadableException;
-import org.springframework.web.bind.MethodArgumentNotValidException;
-import org.springframework.web.bind.MissingRequestHeaderException;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -24,6 +20,8 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.server.ServerWebInputException;
+import reactor.core.publisher.Mono;
 
 @RestController
 public class QueueAdmissionController {
@@ -41,45 +39,36 @@ public class QueueAdmissionController {
     }
 
     @PostMapping("/api/v1/screenings/{screeningId}/queue-entries")
-    public ResponseEntity<?> join(@PathVariable String screeningId, @RequestHeader("X-Buyer-Id") String buyerId,
-                                  @RequestHeader("Idempotency-Key") String key) {
-        return guarded(() -> {
-            require(buyerId, key);
-            var result = admission.join(screeningId, buyerId, key);
-            return switch (result.code()) {
-                case "CREATED" -> ResponseEntity.created(location(result.entry().entryId()))
-                        .body(joinView(result));
-                case "OK" -> ResponseEntity.ok(joinView(result));
-                default -> problem(result.code());
-            };
+    public Mono<ResponseEntity<?>> join(@PathVariable String screeningId, @RequestHeader("X-Buyer-Id") String buyerId,
+                                        @RequestHeader("Idempotency-Key") String key) {
+        require(buyerId, key);
+        return admission.join(screeningId, buyerId, key).map(result -> switch (result.code()) {
+            case "CREATED" -> ResponseEntity.created(location(result.entry().entryId())).body(joinView(result));
+            case "OK" -> ResponseEntity.ok(joinView(result));
+            default -> problem(result.code());
         });
     }
 
     @GetMapping("/api/v1/queue-entries/{entryId}")
-    public ResponseEntity<?> get(@PathVariable String entryId, @RequestHeader("X-Buyer-Id") String buyerId,
-                                 @RequestHeader("X-Queue-Token") String token) {
-        return guarded(() -> {
-            require(buyerId, token);
-            return result(admission.get(entryId, buyerId, token));
-        });
+    public Mono<ResponseEntity<?>> get(@PathVariable String entryId, @RequestHeader("X-Buyer-Id") String buyerId,
+                                       @RequestHeader("X-Queue-Token") String token) {
+        require(buyerId, token);
+        return admission.get(entryId, buyerId, token).map(QueueAdmissionController::result);
     }
 
     @DeleteMapping("/api/v1/queue-entries/{entryId}")
-    public ResponseEntity<?> withdraw(@PathVariable String entryId, @RequestHeader("X-Buyer-Id") String buyerId,
-                                      @RequestHeader("X-Queue-Token") String token) {
-        return guarded(() -> {
-            require(buyerId, token);
-            return result(admission.withdraw(entryId, buyerId, token));
-        });
+    public Mono<ResponseEntity<?>> withdraw(@PathVariable String entryId, @RequestHeader("X-Buyer-Id") String buyerId,
+                                            @RequestHeader("X-Queue-Token") String token) {
+        require(buyerId, token);
+        return admission.withdraw(entryId, buyerId, token).map(QueueAdmissionController::result);
     }
 
     @PostMapping("/api/v1/queue-entries/{entryId}/poll")
-    public ResponseEntity<?> poll(@PathVariable String entryId, @RequestHeader("X-Buyer-Id") String buyerId,
-                                  @RequestHeader("X-Queue-Token") String token, @RequestHeader("Idempotency-Key") String key,
-                                  @Valid @RequestBody PollInput input) {
-        return guarded(() -> {
-            require(buyerId, token, key);
-            var value = admission.poll(entryId, buyerId, token, key, input.requestedAt());
+    public Mono<ResponseEntity<?>> poll(@PathVariable String entryId, @RequestHeader("X-Buyer-Id") String buyerId,
+                                        @RequestHeader("X-Queue-Token") String token, @RequestHeader("Idempotency-Key") String key,
+                                        @Valid @RequestBody PollInput input) {
+        require(buyerId, token, key);
+        return admission.poll(entryId, buyerId, token, key, input.requestedAt()).map(value -> {
             if ("OK".equals(value.code()) && shouldIncludeHint(value.entry())) {
                 return ResponseEntity.ok(new WaitingView(value.entry(), pollDelayMs(value.entry())));
             }
@@ -114,9 +103,14 @@ public class QueueAdmissionController {
         return minMs + Math.floorMod(hash, intervalCount) * POLL_DELAY_STEP_MS;
     }
 
-    @ExceptionHandler({HttpMessageNotReadableException.class, MethodArgumentNotValidException.class, MissingRequestHeaderException.class})
-    ResponseEntity<?> invalidBody() {
+    @ExceptionHandler({ServerWebInputException.class, IllegalArgumentException.class})
+    ResponseEntity<?> invalidRequest() {
         return problem("INVALID_REQUEST");
+    }
+
+    @ExceptionHandler(DataAccessException.class)
+    ResponseEntity<?> unavailable() {
+        return problem("UNAVAILABLE");
     }
 
     private static ResponseEntity<?> result(AdmissionStore.Result value) {
@@ -125,16 +119,6 @@ public class QueueAdmissionController {
             case "PENDING" -> ResponseEntity.accepted().location(location(value.entry().entryId())).body(value.entry());
             default -> problem(value.code());
         };
-    }
-
-    private static ResponseEntity<?> guarded(Supplier<ResponseEntity<?>> request) {
-        try {
-            return request.get();
-        } catch (DataAccessException failure) {
-            return problem("UNAVAILABLE");
-        } catch (IllegalArgumentException failure) {
-            return problem("INVALID_REQUEST");
-        }
     }
 
     private static ResponseEntity<?> problem(String code) {

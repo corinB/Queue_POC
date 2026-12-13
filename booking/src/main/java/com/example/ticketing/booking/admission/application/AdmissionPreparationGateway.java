@@ -2,14 +2,14 @@ package com.example.ticketing.booking.admission.application;
 
 import java.time.Instant;
 import com.example.ticketing.booking.admission.application.AdmissionStore.Work;
+import reactor.core.publisher.Mono;
 
 public interface AdmissionPreparationGateway {
-    boolean ready(String screeningId);
-    Observation lookup(Work work);
-    Observation prepare(Work work);
-    Observation confirm(Work work);
-    Observation close(Work work);
-    int abandon(Work work);
+    Mono<Observation> lookup(Work work);
+    Mono<Observation> prepare(Work work);
+    Mono<Observation> confirm(Work work);
+    Mono<Observation> close(Work work);
+    Mono<Integer> abandon(Work work);
 
     record Observation(int httpStatus, Preparation preparation) {
         public boolean hasStatus(String expected) {

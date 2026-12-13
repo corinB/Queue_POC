@@ -17,6 +17,7 @@ import com.example.ticketing.availability.schedule.domain.vo.ScreeningTimes;
 import com.example.ticketing.availability.schedule.domain.vo.TotalAllocation;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 @Repository
@@ -111,6 +112,30 @@ public class JdbcScreeningRepository implements ScreeningRepository, ScreeningRe
                 """).param(limit).query((rs, row) -> new PendingOpening(rs.getString("event_id"),
                         new Opening(readScreening(rs), rs.getInt("checkout_capacity"),
                                 rs.getInt("waiting_limit"), false))).list();
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.REQUIRES_NEW, readOnly = true)
+    public List<BookingReadiness> pendingBookingReadiness(Instant now, BookingReadiness after, int limit) {
+        Instant afterClosesAt = after == null ? now : after.closesAt();
+        String afterScreeningId = after == null ? "" : after.screeningId();
+        return jdbc.sql("""
+                SELECT screening_id, total_quantity, closes_at FROM screening
+                WHERE opened AND NOT booking_readiness_published AND closes_at > ?
+                  AND (closes_at, screening_id) > (?, ?)
+                ORDER BY closes_at, screening_id LIMIT ?
+                """).params(utc(now), utc(afterClosesAt), afterScreeningId, limit)
+                .query((rs, row) -> new BookingReadiness(rs.getString("screening_id"),
+                        rs.getInt("total_quantity"), instant(rs, "closes_at"))).list();
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void markBookingReadinessPublished(String screeningId) {
+        jdbc.sql("""
+                UPDATE screening SET booking_readiness_published = true
+                WHERE screening_id = ? AND opened AND NOT booking_readiness_published
+                """).param(screeningId).update();
     }
 
     @Override
