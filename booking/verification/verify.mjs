@@ -18,11 +18,14 @@ const { values } = parseArgs({ options: {
     'availability-jar': { type: 'string', default: join(root, 'ticket-availability/build/libs/ticket-availability-0.0.1-SNAPSHOT.jar') },
     'restart-only': { type: 'boolean', default: false },
     'adaptive-poll-only': { type: 'boolean', default: false },
+    'join-contract-only': { type: 'boolean', default: false },
     java: { type: 'string', default: 'java' }
 } });
-assert.ok(!(values['restart-only'] && values['adaptive-poll-only']), 'Select one verification mode');
+const modes = ['restart-only', 'adaptive-poll-only', 'join-contract-only'];
+assert.ok(modes.filter(mode => values[mode]).length <= 1, 'Select one verification mode');
+const checkJvmOwnership = values['adaptive-poll-only'] || values['join-contract-only'];
 let java = values.java;
-if (values['adaptive-poll-only'] && process.platform === 'win32') {
+if (checkJvmOwnership && process.platform === 'win32') {
     // Windows java on PATH may be a launcher that leaves the JVM alive when killed.
     const { stderr } = await promisify(execFile)(java, ['-XshowSettings:properties', '-version'],
         { timeout: 15_000, windowsHide: true });
@@ -58,12 +61,18 @@ function docker(args, input) {
 }
 
 async function http(base, method, path, headers, payload) {
+    const { status, body } = await httpResponse(base, method, path, headers, payload);
+    return { status, body };
+}
+
+async function httpResponse(base, method, path, headers, payload) {
     const response = await fetch(base + path, {
         method, headers: payload ? { ...headers, 'Content-Type': 'application/json' } : headers,
         body: payload && JSON.stringify(payload), signal: AbortSignal.timeout(5000)
     });
     const raw = await response.text();
-    return { status: response.status, body: raw ? JSON.parse(raw) : null };
+    return { status: response.status, body: raw ? JSON.parse(raw) : null,
+        location: response.headers.get('location'), contentType: response.headers.get('content-type') };
 }
 
 async function eventually(label, operation, timeout = 10_000, signal) {
@@ -84,12 +93,12 @@ async function eventually(label, operation, timeout = 10_000, signal) {
 function startJvm(name, jar, port, options, output) {
     const log = openSync(join(output, `${name}.log`), 'w');
     try {
-        const debug = name === 'availability' || values['restart-only'] || values['adaptive-poll-only'] ? []
+        const debug = name === 'availability' || modes.some(mode => values[mode]) ? []
             : ['-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=127.0.0.1:0'];
         const child = spawn(java, [...debug, '-jar', resolve(jar), `--server.port=${port}`,
             '--spring.data.redis.host=127.0.0.1', `--spring.data.redis.port=${ports.redis}`,
             `--spring.kafka.bootstrap-servers=127.0.0.1:${ports.kafka}`,
-            ...(values['adaptive-poll-only'] ? ['--server.address=127.0.0.1'] : []),
+            ...(checkJvmOwnership ? ['--server.address=127.0.0.1'] : []),
             '--ticketing.admission.checkout-capacity=1', ...options],
         { stdio: ['ignore', log, log], windowsHide: true });
         child.on('error', error => { evidence.processes[name].error = String(error); });
@@ -117,7 +126,7 @@ function startBookingJvm(name, port, proxy, output) {
 async function waitForJvm(child, base, output) {
     const startup = new AbortController();
     const ready = eventually(`${base} actuator`, async () => {
-        if (values['adaptive-poll-only']) {
+        if (checkJvmOwnership) {
             const [name, owner] = Object.entries(evidence.processes).find(([, owner]) => owner.pid === child.pid);
             const log = await readFile(join(output, `${name}.log`), 'utf8');
             if (!log.split('\n').some(line =>
@@ -162,6 +171,8 @@ const sql = statement => docker(['exec', '-T', 'postgres', 'psql', '-XAt', '-v',
 const quote = value => `'${value.replaceAll("'", "''")}'`;
 const admissionKey = id => `booking:screening:${id}:admission`;
 const waitingKey = id => `booking:screening:${id}:waiting`;
+const stockKey = id => `ticket:screening:${id}:stock`;
+const readinessKey = id => `ticket:screening:${id}:booking-ready`;
 const checkoutCount = id => redis('HGET', admissionKey(id), 'checkoutCount');
 const entryStatus = id => redis('HGET', `booking:entry:${id}`, 'status');
 const readiness = id => `/internal/v1/screenings/${id}/readiness`;
@@ -189,10 +200,10 @@ function schedule(closeInMs = 900_000) {
 async function waitForScreening(event) {
     const id = event.screeningId;
     await eventually(`both projections of ${id}`, async () => {
-        const [capacity, remote] = await Promise.all([
-            redis('HGET', admissionKey(id), 'capacity'), http(availability, 'GET', readiness(id))
+        const [capacity, total] = await Promise.all([
+            redis('HGET', admissionKey(id), 'capacity'), redis('GET', readinessKey(id))
         ]);
-        return capacity === '1' && remote.status === 200 && remote.body.status === 'READY';
+        return capacity === '1' && total === String(event.totalAllocation);
     }, 20_000);
 }
 
@@ -568,21 +579,79 @@ async function withdrawalAfterConfirmedReplyLoss(proxy) {
     evidence.cases.withdrawalAfterConfirmedReplyLoss = { event, confirmation, withdrawal, handoff, abandoned, recovered, count };
 }
 
-async function readinessRequired() {
+async function readinessRequired(proxy) {
     const event = schedule();
     await publish(event);
     await waitForScreening(event);
     const id = event.screeningId;
-    assert.equal(await redis('UNLINK', `ticket:screening:${id}:stock`), '1');
+    assert.equal(await redis('UNLINK', stockKey(id)), '1');
     const unavailable = await http(availability, 'GET', readiness(id));
     assert.notEqual(unavailable.body?.status, 'READY');
     const buyer = randomUUID();
     const result = await http(bookingB, 'POST', `/api/v1/screenings/${id}/queue-entries`,
         { 'X-Buyer-Id': buyer, 'Idempotency-Key': buyer });
     assert.equal(result.status, 503, JSON.stringify(result));
+    assert.deepEqual(result.body, { code: 'UNAVAILABLE', message: 'UNAVAILABLE' });
+    assert.equal(await redis('GET', readinessKey(id)), String(event.totalAllocation));
     assert.equal(await redis('ZCARD', waitingKey(id)), '0');
     assert.equal(await checkoutCount(id), '0');
+    assert.equal(proxy.traffic.some(record => record.path === readiness(id)), false);
     evidence.cases.readinessRequired = { event, unavailable, result };
+}
+
+async function joinContract(proxy) {
+    const event = schedule();
+    const unready = schedule();
+    const responses = {};
+    evidence.cases.joinContract = { event, unready, responses };
+    const buyer = randomUUID();
+    const headers = { 'X-Buyer-Id': buyer, 'Idempotency-Key': randomUUID() };
+    const joinQueue = id => httpResponse(bookingA, 'POST', `/api/v1/screenings/${id}/queue-entries`, headers);
+
+    const id = event.screeningId;
+    assert.equal(await redis('EXISTS', admissionKey(id)), '0');
+    responses.unknown = await joinQueue(id);
+    assert.equal(responses.unknown.status, 404, `Unknown screening ${JSON.stringify(responses.unknown)}`);
+    assert.deepEqual(responses.unknown.body, { code: 'NOT_FOUND', message: 'NOT_FOUND' });
+    assert.equal(await redis('ZCARD', waitingKey(id)), '0');
+
+    const unreadyId = unready.screeningId;
+    const total = String(unready.totalAllocation);
+    await redis('HSET', admissionKey(unreadyId), 'opensAt', String(Date.parse(unready.opensAt)),
+        'closesAt', String(Date.parse(unready.closesAt)), 'waitingLimit', '100', 'capacity', '1',
+        'checkoutCount', '0', 'lastIssuedNumber', '0');
+    await redis('HSET', stockKey(unreadyId), 'total', total, 'available', total, 'held', '0');
+    assert.equal(await redis('EXISTS', readinessKey(unreadyId)), '0');
+    responses.stockWithoutProof = await joinQueue(unreadyId);
+    assert.equal(responses.stockWithoutProof.status, 503, JSON.stringify(responses.stockWithoutProof));
+    assert.deepEqual(responses.stockWithoutProof.body, { code: 'UNAVAILABLE', message: 'UNAVAILABLE' });
+    assert.equal(await redis('HGET', admissionKey(unreadyId), 'lastIssuedNumber'), '0');
+    assert.equal(await redis('ZCARD', waitingKey(unreadyId)), '0');
+    assert.equal(await redis('EXISTS', `booking:buyer:${buyer}`), '0');
+
+    await publish(event);
+    await waitForScreening(event);
+    const created = responses.created = await joinQueue(id);
+    assert.equal(created.status, 201, JSON.stringify(created));
+    assert.equal(created.contentType, 'application/json');
+    const { entry, queueToken } = created.body;
+    assert.match(entry.entryId, /^.+$/);
+    assert.match(queueToken, /^.+$/);
+    assert.equal(created.location, `/api/v1/queue-entries/${entry.entryId}`);
+    assert.equal(entry.screeningId, id);
+    assert.equal(entry.status, 'WAITING');
+    assert.equal(entry.queueNumber, 1);
+
+    const replay = responses.replay = await joinQueue(id);
+    assert.equal(replay.status, 200, JSON.stringify(replay));
+    assert.equal(replay.location, null);
+    assert.equal(replay.body.queueToken, queueToken);
+    assert.equal(replay.body.entry.entryId, entry.entryId);
+    assert.equal(replay.body.entry.queueNumber, 1);
+    assert.equal(await redis('HGET', admissionKey(id), 'lastIssuedNumber'), '1');
+    assert.equal(await redis('ZRANGE', waitingKey(id), '0', '-1'), entry.entryId);
+    assert.deepEqual(proxy.traffic.filter(record => record.path.endsWith('/readiness')), []);
+    console.log('PASS: Booking join HTTP contract, one queue number, and no readiness HTTP calls');
 }
 
 async function singleAndBatchLastSlot(output) {
@@ -745,14 +814,16 @@ try {
         '--spring.datasource.username=postgres', '--spring.datasource.password=booking-verification'], output);
     const owner = startBookingJvm('booking-a', ports.bookingA, proxy, output);
     const startup = [waitForJvm(availabilityJvm, availability, output), waitForJvm(owner, bookingA, output)];
-    if (!values['restart-only']) {
+    if (!values['restart-only'] && !values['join-contract-only']) {
         const other = startBookingJvm('booking-b', ports.bookingB, proxy, output);
         startup.push(waitForJvm(other, bookingB, output));
     }
     await Promise.all(startup);
     assert.equal(new Set(children.map(child => child.pid)).size, startup.length);
     assert.ok(children.every(child => child.pid && child.exitCode === null));
-    if (values['adaptive-poll-only']) {
+    if (values['join-contract-only']) {
+        await joinContract(proxy);
+    } else if (values['adaptive-poll-only']) {
         await adaptivePollAfterWithdrawals();
     } else if (values['restart-only']) {
         // Project both schedules while the original Kafka group member is alive.
@@ -768,7 +839,7 @@ try {
         await withdrawalAfterConfirmedReplyLoss(proxy);
         await delayedPreparation(proxy, false);
         await delayedPreparation(proxy, true);
-        await readinessRequired();
+        await readinessRequired(proxy);
         await singleAndBatchLastSlot(output);
         console.log('PASS: two booking JVMs, last slot, prepare/confirm/close reply loss, replay, withdrawal before and after confirmation, closing, readiness, single/batch fallback race');
     }

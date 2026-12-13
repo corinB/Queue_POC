@@ -145,7 +145,7 @@ class QueueAdmissionControllerTest {
                     case "join", "heartbeat", "get", "withdraw" -> snapshot;
                     default -> throw new AssertionError("Unexpected store operation " + method.getName());
                 });
-        context.registerBean(QueueAdmission.class, () -> new QueueAdmission(store, null, null,
+        context.registerBean(QueueAdmission.class, () -> new QueueAdmission(store, null,
                 Clock.fixed(NOW, ZoneOffset.UTC), Duration.ofSeconds(5)));
         context.register(QueueAdmissionController.class);
         context.refresh();

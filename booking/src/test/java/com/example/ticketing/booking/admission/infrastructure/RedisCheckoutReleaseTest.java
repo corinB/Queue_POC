@@ -23,6 +23,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -51,7 +52,7 @@ class RedisCheckoutReleaseTest {
                 "--spring.data.redis.port=" + System.getenv("TICKETING_STAGE3_REDIS_PORT"))) {
             var redis = app.getBean(StringRedisTemplate.class);
             var store = app.getBean(AdmissionStore.class);
-            var checkout = openCheckout(store);
+            var checkout = openCheckout(store, redis);
             confirm(store, checkout);
             assertEquals("1", count(redis, checkout));
 
@@ -73,7 +74,7 @@ class RedisCheckoutReleaseTest {
     @DisplayName("알림과 폴링이 경합해도 정원을 한 번 반환하고 다른 이벤트 ID의 재전달은 새 신청을 보존한다")
     void racingTriggersAndLateReplayKeepNewOwner() throws Exception {
         try (var fixture = new RedisFixture()) {
-            var checkout = openCheckout(fixture.admissions);
+            var checkout = openCheckout(fixture.admissions, fixture.redis);
             confirm(fixture.admissions, checkout);
             var poll = new Candidate(checkout.entry(), checkout.buyer(), checkout.token(), "poll");
             assertEquals("ADMITTED", fixture.admissions.finishPoll(poll, NOW).entry().status());
@@ -124,7 +125,7 @@ class RedisCheckoutReleaseTest {
     @DisplayName("반환 작업이 입장 반영보다 먼저 오면 재전달하며 입장 확인 뒤 원래 작업만 적용한다")
     void retriesUntilLocalAdmissionIsConfirmed() {
         try (var fixture = new RedisFixture()) {
-            var checkout = openCheckout(fixture.admissions);
+            var checkout = openCheckout(fixture.admissions, fixture.redis);
             registerWork(fixture.redis, checkout, "ABANDONED");
             var ack = new AtomicInteger();
             var nack = new AtomicInteger();
@@ -160,7 +161,7 @@ class RedisCheckoutReleaseTest {
     @DisplayName("일치하지 않는 알림과 근거가 없거나 잘못된 Redis 작업에는 정원을 반환하지 않는다")
     void rejectsMismatchedOrMissingEvidence() {
         try (var fixture = new RedisFixture()) {
-            var checkout = openCheckout(fixture.admissions);
+            var checkout = openCheckout(fixture.admissions, fixture.redis);
             confirm(fixture.admissions, checkout);
             assertEquals(Result.RETRY, fixture.worker.apply(checkout.entry(), null));
             registerWork(fixture.redis, checkout, "DECLINED");
@@ -189,7 +190,7 @@ class RedisCheckoutReleaseTest {
     @DisplayName("앞 페이지의 잘못된 작업을 보존하면서 뒤 페이지의 정상 작업을 처리한다")
     void blockedFirstPageDoesNotHideLaterWork() {
         try (var fixture = new RedisFixture()) {
-            var checkout = openCheckout(fixture.admissions);
+            var checkout = openCheckout(fixture.admissions, fixture.redis);
             confirm(fixture.admissions, checkout);
             var invalid = new ArrayList<String>();
             try {
@@ -216,17 +217,20 @@ class RedisCheckoutReleaseTest {
         }
     }
 
-    private static Checkout openCheckout(AdmissionStore store) {
+    private static Checkout openCheckout(AdmissionStore store, StringRedisTemplate redis) {
         var checkout = new Checkout(id(), id(), id(), id(), id());
         assertEquals("OK", store.register(new AdmissionStore.Schedule(id(), checkout.screening(), NOW.minusSeconds(1),
                 NOW.plusSeconds(600), NOW.plusSeconds(900), 10, 1, 10)));
+        String ticket = "ticket:screening:" + checkout.screening();
+        redis.opsForHash().putAll(ticket + ":stock", Map.of("total", "10", "available", "10", "held", "0"));
+        redis.opsForValue().set(ticket + ":booking-ready", "10");
         prepare(store, checkout);
         return checkout;
     }
 
     private static void prepare(AdmissionStore store, Checkout checkout) {
         assertEquals("CREATED", store.join(checkout.entry(), checkout.token(), checkout.buyer(), checkout.screening(),
-                "join-" + checkout.entry(), NOW, NOW.plusSeconds(30), true).code());
+                "join-" + checkout.entry(), NOW, NOW.plusSeconds(30)).code());
         var candidate = new Candidate(checkout.entry(), checkout.buyer(), checkout.token(), "poll");
         assertEquals("HEARTBEAT", store.heartbeat(candidate, NOW, NOW, NOW.plusSeconds(30)).code());
         assertEquals("CLAIMED", store.prepare(candidate, NOW).code());
