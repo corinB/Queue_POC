@@ -3,170 +3,180 @@ package com.example.ticketing.booking.admission.application;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import reactor.core.publisher.Mono;
+import reactor.core.publisher.Sinks;
+import reactor.test.StepVerifier;
+import reactor.test.scheduler.VirtualTimeScheduler;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertSame;
-import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 
-@Timeout(15)
+@Timeout(10)
 class AdmissionEntryWindowTest {
-
-    private static final long WINDOW_NANOS = 5_000_000;
+    private static final Duration COLLECTION = Duration.ofMillis(5);
+    private final VirtualTimeScheduler timer = VirtualTimeScheduler.create();
+    private final AdmissionEntryWindow<Integer, String> window =
+            new AdmissionEntryWindow<>(() -> timer.now(TimeUnit.NANOSECONDS), timer);
 
     @Test
-    @DisplayName("후보 열 명이 차면 5ms 전에도 즉시 확정하고 각 요청에 해당 결과를 전달한다")
-    void dispatchesAtTenAndPublishesByIndex() throws Exception {
-        var clock = new AtomicLong();
-        var window = new AdmissionEntryWindow<Integer, String>(clock::get);
-        var batchSize = new AtomicLong();
-        Function<List<Integer>, List<String>> batch = candidates -> {
-            batchSize.set(candidates.size());
-            return candidates.stream().map(candidate -> "batch-" + candidate).toList();
-        };
-        var requests = new ArrayList<Future<String>>();
-        var executor = Executors.newVirtualThreadPerTaskExecutor();
-        try {
-            for (int candidate = 0; candidate < 10; candidate++) {
-                int id = candidate;
-                requests.add(executor.submit(() -> window.submit("screening", id, batch, () -> "single")));
-            }
-
-            for (int id = 0; id < 10; id++) {
-                assertEquals("batch-" + id, requests.get(id).get());
-            }
-            assertEquals(10, batchSize.get());
-        } finally {
-            shutdown(executor, clock);
-        }
+    @DisplayName("첫 후보부터 5ms 후 한 번만 배치를 시작한다")
+    void dispatchesAfterFiveMillis() {
+        var batches = new AtomicInteger();
+        StepVerifier.create(window.submit("screening", 1, candidates -> {
+                    batches.incrementAndGet();
+                    return Mono.just(List.of("batch"));
+                }, () -> Mono.just("single")))
+                .then(() -> timer.advanceTimeBy(Duration.ofMillis(4)))
+                .then(() -> assertEquals(0, batches.get()))
+                .then(() -> timer.advanceTimeBy(Duration.ofMillis(1)))
+                .expectNext("batch")
+                .verifyComplete();
+        assertEquals(1, batches.get());
     }
 
     @Test
-    @DisplayName("5ms에 도달한 후보는 단건으로 처리하고 기존 창의 후보만 확정한다")
-    void excludesCandidateAtDeadline() throws Exception {
-        var clock = new AtomicLong();
-        var lateRequest = new ThreadLocal<Boolean>();
-        var leaderCheckingTime = new CountDownLatch(2);
-        var window = new AdmissionEntryWindow<Integer, String>(() -> {
-            if (Boolean.TRUE.equals(lateRequest.get())) {
-                return WINDOW_NANOS;
-            }
-            leaderCheckingTime.countDown();
-            return clock.get();
-        });
-        Function<List<Integer>, List<String>> batch = candidates -> {
-            assertEquals(WINDOW_NANOS, clock.get());
+    @DisplayName("열 번째 후보에서 즉시 확정하고 요청별 결과를 순서대로 전달한다")
+    void dispatchesAtTenAndPublishesByIndex() {
+        var batches = new AtomicInteger();
+        Function<List<Integer>, Mono<List<String>>> batch = candidates -> {
+            batches.incrementAndGet();
+            return Mono.just(candidates.stream().map(candidate -> "batch-" + candidate).toList());
+        };
+        var requests = new ArrayList<CompletableFuture<String>>();
+        for (int candidate = 0; candidate < 9; candidate++) {
+            requests.add(window.submit("screening", candidate, batch, () -> Mono.just("single")).toFuture());
+        }
+        assertEquals(0, batches.get());
+        requests.add(window.submit("screening", 9, batch, () -> Mono.just("single")).toFuture());
+        assertEquals(1, batches.get());
+        for (int candidate = 0; candidate < 10; candidate++) {
+            assertEquals("batch-" + candidate, requests.get(candidate).join());
+        }
+        timer.advanceTimeBy(COLLECTION);
+        assertEquals(1, batches.get());
+    }
+
+    @Test
+    @DisplayName("마감 정각에 도착한 후보는 예약된 배치를 기다리지 않고 단건으로 처리한다")
+    void excludesCandidateAtDeadline() {
+        var time = new AtomicLong();
+        var delayedWindow = new AdmissionEntryWindow<Integer, String>(time::get, timer);
+        var first = delayedWindow.submit("screening", 1, candidates -> {
             assertEquals(List.of(1), candidates);
-            return List.of("batch-1");
+            return Mono.just(List.of("batch"));
+        }, () -> Mono.just("single")).toFuture();
+
+        time.set(COLLECTION.toNanos());
+        assertEquals("single", delayedWindow.submit("screening", 2,
+                candidates -> Mono.just(List.of("unexpected")), () -> Mono.just("single")).block());
+        assertFalse(first.isDone());
+        timer.advanceTimeBy(COLLECTION);
+        assertEquals("batch", first.join());
+    }
+
+    @Test
+    @DisplayName("Redis 완료 전까지 JVM 후보 64명을 세고 진행 중인 회차는 단건으로 처리한다")
+    void fallsBackAtJvmCapacityAndWhenScreeningDispatches() {
+        var slot = Sinks.<List<String>>one();
+        var requests = new ArrayList<CompletableFuture<String>>();
+        for (int screening = 0; screening < 64; screening++) {
+            requests.add(window.submit("screening-" + screening, 1, candidates -> slot.asMono(),
+                    () -> Mono.just("single")).toFuture());
+        }
+
+        timer.advanceTimeBy(COLLECTION);
+        for (String screening : List.of("screening-0", "screening-64")) {
+            assertEquals("single", window.submit(screening, 2, candidates -> Mono.just(List.of("unexpected")),
+                    () -> Mono.just("single")).block());
+        }
+
+        slot.tryEmitValue(List.of("batch"));
+        for (var request : requests) {
+            assertEquals("batch", request.join());
+        }
+        var next = window.submit("screening-64", 2, candidates -> Mono.just(List.of("batch")),
+                () -> Mono.just("single")).toFuture();
+        timer.advanceTimeBy(COLLECTION);
+        assertEquals("batch", next.join());
+    }
+
+    @Test
+    @DisplayName("첫 요청이 연결을 끊어도 배치를 제출하고 후보별 순서와 Redis 완료를 유지한다")
+    void cancellationDoesNotCancelSharedDispatch() {
+        var redis = Sinks.<List<String>>one();
+        var cancelled = new AtomicInteger();
+        var batches = new AtomicInteger();
+        Function<List<Integer>, Mono<List<String>>> batch = candidates -> {
+            assertEquals(List.of(1, 2, 3), candidates);
+            batches.incrementAndGet();
+            return redis.asMono().doOnCancel(cancelled::incrementAndGet);
         };
-        var executor = Executors.newVirtualThreadPerTaskExecutor();
-        try {
-            var first = executor.submit(() -> window.submit("screening", 1, batch, () -> "single-1"));
-            assertTrue(leaderCheckingTime.await(3, TimeUnit.SECONDS));
-            var late = executor.submit(() -> {
-                lateRequest.set(true);
-                return window.submit("screening", 2, batch, () -> "single-2");
-            });
+        var leader = window.submit("screening", 1, batch, () -> Mono.just("single")).toFuture();
+        var follower = window.submit("screening", 2, batch, () -> Mono.just("single")).toFuture();
+        leader.cancel(true);
 
-            assertEquals("single-2", late.get(3, TimeUnit.SECONDS));
-            clock.set(WINDOW_NANOS);
-            assertEquals("batch-1", first.get(3, TimeUnit.SECONDS));
-        } finally {
-            shutdown(executor, clock);
-        }
+        StepVerifier.create(window.submit("screening", 3, batch, () -> Mono.just("single")))
+                .then(() -> timer.advanceTimeBy(COLLECTION))
+                .then(() -> follower.cancel(true))
+                .then(() -> {
+                    assertEquals(1, batches.get());
+                    assertEquals(0, cancelled.get());
+                    redis.tryEmitValue(List.of("first", "second", "third"));
+                })
+                .expectNext("third")
+                .verifyComplete();
     }
 
     @Test
-    @DisplayName("JVM 한도인 64개와 확정 중인 회차에서는 즉시 단건으로 처리한다")
-    void fallsBackAtJvmCapacityAndWhenScreeningDispatches() throws Exception {
-        var clock = new AtomicLong();
-        var window = new AdmissionEntryWindow<Integer, String>(() -> clock.getAndAdd(WINDOW_NANOS));
-        var batchesStarted = new CountDownLatch(64);
-        var firstBatchStarted = new CountDownLatch(1);
-        var mayFinish = new CountDownLatch(1);
-        var requests = new ArrayList<Future<String>>();
-        var executor = Executors.newVirtualThreadPerTaskExecutor();
-        try {
-            for (int screening = 0; screening < 64; screening++) {
-                String screeningId = "screening-" + screening;
-                requests.add(executor.submit(() -> window.submit(screeningId, 1, candidates -> {
-                    firstBatchStarted.countDown();
-                    batchesStarted.countDown();
-                    await(mayFinish);
-                    return List.of("batch");
-                }, () -> "single")));
-                if (screening == 0) {
-                    assertTrue(firstBatchStarted.await(3, TimeUnit.SECONDS));
-                    assertEquals("single", window.submit(screeningId, 2, candidates -> List.of("unexpected"), () -> "single"));
-                }
-            }
-            assertTrue(batchesStarted.await(3, TimeUnit.SECONDS));
+    @DisplayName("모든 요청이 연결을 끊어도 Redis 배치가 끝날 때까지 회차 창을 유지한다")
+    void cancelledWindowStaysOpenUntilRedisCompletes() {
+        var redis = Sinks.<List<String>>one();
+        var batches = new AtomicInteger();
+        var request = window.submit("screening", 1, candidates -> {
+            batches.incrementAndGet();
+            return redis.asMono();
+        }, () -> Mono.just("single")).toFuture();
+        request.cancel(true);
 
-            assertEquals("single", window.submit("screening-64", 2, candidates -> List.of("unexpected"), () -> "single"));
+        timer.advanceTimeBy(COLLECTION);
+        assertEquals(1, batches.get());
+        assertEquals("single", window.submit("screening", 2, candidates -> Mono.just(List.of("unexpected")),
+                () -> Mono.just("single")).block());
+        assertEquals(Sinks.EmitResult.OK, redis.tryEmitValue(List.of("batch")));
 
-            mayFinish.countDown();
-            for (var request : requests) {
-                assertEquals("batch", request.get());
-            }
-
-            assertEquals("batch", window.submit("screening-64", 2, candidates -> List.of("batch"), () -> "single"));
-        } finally {
-            mayFinish.countDown();
-            shutdown(executor, clock);
-        }
+        StepVerifier.create(window.submit("screening", 3, candidates -> Mono.just(List.of("new batch")),
+                        () -> Mono.just("single")))
+                .then(() -> timer.advanceTimeBy(COLLECTION))
+                .expectNext("new batch")
+                .verifyComplete();
     }
 
     @Test
-    @DisplayName("배치 확정 응답이 유실되면 모든 후보가 같은 실패를 받고 이후 창을 다시 열 수 있다")
-    void propagatesSharedBatchFailureWithoutSingleRetry() throws Exception {
-        var clock = new AtomicLong();
-        var advanceClock = new AtomicBoolean();
-        var window = new AdmissionEntryWindow<Integer, String>(() ->
-                advanceClock.get() ? clock.getAndAdd(WINDOW_NANOS) : clock.get());
+    @DisplayName("Redis 배치 실패를 그대로 전달하고 다음 창을 열 수 있다")
+    void propagatesSharedBatchFailureWithoutSingleRetry() {
         var failure = new IllegalStateException("batch response lost");
-        var requests = new ArrayList<Future<String>>();
-        var executor = Executors.newVirtualThreadPerTaskExecutor();
-        try {
-            for (int candidate = 0; candidate < 10; candidate++) {
-                int id = candidate;
-                requests.add(executor.submit(() -> window.submit("screening", id, candidates -> {
-                    throw failure;
-                }, () -> "single")));
-            }
-            for (var request : requests) {
-                assertSame(failure, assertThrows(ExecutionException.class, request::get).getCause());
-            }
-            advanceClock.set(true);
-            assertEquals("replacement", window.submit("screening", 10,
-                    candidates -> List.of("replacement"), () -> "single"));
-        } finally {
-            shutdown(executor, clock);
-        }
-    }
+        var redis = Sinks.<List<String>>one();
+        var first = window.submit("screening", 1, candidates -> redis.asMono(), () -> Mono.just("single")).toFuture();
+        StepVerifier.create(window.submit("screening", 2, candidates -> redis.asMono(), () -> Mono.just("single")))
+                .then(() -> timer.advanceTimeBy(COLLECTION))
+                .then(() -> redis.tryEmitError(failure))
+                .expectErrorMatches(error -> error == failure)
+                .verify();
+        StepVerifier.create(Mono.fromFuture(first)).expectErrorMatches(error -> error == failure).verify();
 
-    private static void await(CountDownLatch latch) {
-        try {
-            latch.await();
-        } catch (InterruptedException interrupted) {
-            Thread.currentThread().interrupt();
-            throw new AssertionError(interrupted);
-        }
-    }
-
-    private static void shutdown(ExecutorService executor, AtomicLong clock) {
-        executor.shutdownNow();
-        clock.addAndGet(WINDOW_NANOS);
+        StepVerifier.create(window.submit("screening", 3, candidates -> Mono.just(List.of("next")),
+                        () -> Mono.just("single")))
+                .then(() -> timer.advanceTimeBy(COLLECTION))
+                .expectNext("next")
+                .verifyComplete();
     }
 }

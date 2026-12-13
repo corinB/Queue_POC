@@ -1,0 +1,31 @@
+services:
+  nginx:
+    image: ticketing-stage3-colocated:local
+    build:
+      context: ./stage3/colocated
+    init: true
+    environment:
+      TICKETING_REDIS_HOST: redis
+      TICKETING_REDIS_PORT: "6379"
+      TICKETING_KAFKA_BOOTSTRAP_SERVERS: kafka:19092
+      TICKETING_AVAILABILITY_URL: http://host.docker.internal:18181
+    volumes: !override
+      - ./nginx/stage3.conf:/etc/ticketing/stage3.conf:ro
+      - type: bind
+        source: ./.work/stage3/build/booking/libs/booking-0.0.1-SNAPSHOT.jar
+        target: /opt/booking/booking.jar
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          wget -qO- http://127.0.0.1:18185/actuator/health | grep -q '"status":"UP"' &&
+          wget -qO- http://127.0.0.1:18186/actuator/health | grep -q '"status":"UP"'
+      interval: 5s
+      timeout: 3s
+      retries: 18
+  prometheus:
+    volumes:
+      - ./stage3/colocated/prometheus.yml:/etc/prometheus/prometheus.yml:ro

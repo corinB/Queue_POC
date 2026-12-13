@@ -17,6 +17,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.core.env.MapPropertySource;
 import org.springframework.http.ResponseEntity;
+import reactor.core.publisher.Mono;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -65,7 +66,7 @@ class QueueAdmissionControllerTest {
                 101L, NOW, NOW.plusSeconds(30), null, null, null, null);
         try (var context = context(true, new AdmissionStore.Result("OK", otherEntry, null, false))) {
             var response = controller(context).poll("second-entry", "buyer", "token", "key",
-                    new QueueAdmissionController.PollInput(NOW));
+                    new QueueAdmissionController.PollInput(NOW)).block();
             assertEquals(4200, json(response.getBody()).path("nextPollAfterMs").asInt());
         }
     }
@@ -75,7 +76,7 @@ class QueueAdmissionControllerTest {
     @DisplayName("대기 신청과 재조회는 대기 응답에 5초를 안내한다")
     void joinHint(String code) {
         try (var context = context(true, new AdmissionStore.Result(code, waiting(1001L), "token", false))) {
-            var response = controller(context).join("screening", "buyer", "key");
+            var response = controller(context).join("screening", "buyer", "key").block();
             var created = "CREATED".equals(code);
             assertEquals(created ? 201 : 200, response.getStatusCode().value());
             assertEquals(created ? "/api/v1/queue-entries/" + ENTRY_ID : null,
@@ -94,9 +95,9 @@ class QueueAdmissionControllerTest {
             var off = controller(defaults);
             var on = controller(enabled);
             assertFalse(json(poll(off).getBody()).has("nextPollAfterMs"));
-            assertFalse(json(off.join("screening", "buyer", "key").getBody()).path("entry").has("nextPollAfterMs"));
-            assertFalse(json(on.get(ENTRY_ID, "buyer", "token").getBody()).has("nextPollAfterMs"));
-            assertFalse(json(on.withdraw(ENTRY_ID, "buyer", "token").getBody()).has("nextPollAfterMs"));
+            assertFalse(json(off.join("screening", "buyer", "key").block().getBody()).path("entry").has("nextPollAfterMs"));
+            assertFalse(json(on.get(ENTRY_ID, "buyer", "token").block().getBody()).has("nextPollAfterMs"));
+            assertFalse(json(on.withdraw(ENTRY_ID, "buyer", "token").block().getBody()).has("nextPollAfterMs"));
         }
     }
 
@@ -109,7 +110,7 @@ class QueueAdmissionControllerTest {
              var rejected = context(true, new AdmissionStore.Result("INVALID_TOKEN", null, null, false))) {
             assertEquals(json(admitted), json(poll(controller(enabled)).getBody()));
             assertEquals(json(admitted),
-                    json(controller(enabled).join("screening", "buyer", "key").getBody()).path("entry"));
+                    json(controller(enabled).join("screening", "buyer", "key").block().getBody()).path("entry"));
             var response = poll(controller(rejected));
             assertEquals(403, response.getStatusCode().value());
             assertEquals("INVALID_TOKEN", json(response.getBody()).path("code").stringValue());
@@ -122,7 +123,7 @@ class QueueAdmissionControllerTest {
     }
 
     private static ResponseEntity<?> poll(QueueAdmissionController controller) {
-        return controller.poll(ENTRY_ID, "buyer", "token", "key", new QueueAdmissionController.PollInput(NOW));
+        return controller.poll(ENTRY_ID, "buyer", "token", "key", new QueueAdmissionController.PollInput(NOW)).block();
     }
 
     private static JsonNode json(Object value) {
@@ -142,10 +143,10 @@ class QueueAdmissionControllerTest {
         }
         var store = (AdmissionStore) Proxy.newProxyInstance(AdmissionStore.class.getClassLoader(),
                 new Class<?>[]{AdmissionStore.class}, (proxy, method, args) -> switch (method.getName()) {
-                    case "join", "heartbeat", "get", "withdraw" -> snapshot;
+                    case "join", "heartbeat", "get", "withdraw" -> Mono.just(snapshot);
                     default -> throw new AssertionError("Unexpected store operation " + method.getName());
                 });
-        context.registerBean(QueueAdmission.class, () -> new QueueAdmission(store, null, null,
+        context.registerBean(QueueAdmission.class, () -> new QueueAdmission(store, null,
                 Clock.fixed(NOW, ZoneOffset.UTC), Duration.ofSeconds(5)));
         context.register(QueueAdmissionController.class);
         context.refresh();

@@ -7,8 +7,6 @@ import com.sun.jdi.request.EventRequest;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
-import java.util.HashMap;
-import java.util.Map;
 
 class WindowGate {
     private static final String STORE = "com.example.ticketing.booking.admission.infrastructure.RedisAdmissionStore";
@@ -23,14 +21,12 @@ class WindowGate {
         VirtualMachine vm = connector.attach(config);
         try {
             ReferenceType type = vm.classesByName(STORE).getFirst();
-            for (int index = 1; index < args.length; index++) {
-                var method = type.methodsByName(args[index]).getFirst();
-                var breakpoint = vm.eventRequestManager().createBreakpointRequest(method.location());
-                breakpoint.setSuspendPolicy(EventRequest.SUSPEND_EVENT_THREAD);
-                breakpoint.addCountFilter(1);
-                breakpoint.enable();
-            }
-            Map<String, EventSet> held = new HashMap<>();
+            var method = type.methodsByName("prepareBatch").getFirst();
+            var breakpoint = vm.eventRequestManager().createBreakpointRequest(method.location());
+            breakpoint.setSuspendPolicy(EventRequest.SUSPEND_EVENT_THREAD);
+            breakpoint.addCountFilter(1);
+            breakpoint.enable();
+            EventSet held = null;
             try (var commands = new BufferedReader(new InputStreamReader(System.in))) {
                 System.out.println("READY");
                 while (true) {
@@ -38,17 +34,24 @@ class WindowGate {
                     if (events != null) {
                         for (var event : events) {
                             if (event instanceof BreakpointEvent hit) {
-                                String method = hit.location().method().name();
-                                held.put(method, events);
-                                System.out.println(method);
+                                String thread = hit.thread().name();
+                                // This fixture reaches the batch through the MVC worker or the WebFlux timer.
+                                if (!thread.matches("http-nio-.*-exec-\\d+|parallel-\\d+")) {
+                                    events.resume();
+                                    throw new IllegalStateException("Unexpected batch thread: " + thread);
+                                }
+                                held = events;
+                                System.out.println("BATCH " + thread);
                             }
                         }
-                        if (!held.containsValue(events)) events.resume();
+                        if (held != events) events.resume();
                     }
                     if (commands.ready()) {
                         String command = commands.readLine();
-                        if ("STOP".equals(command)) break;
-                        held.remove(command).resume();
+                        if (command == null || "STOP".equals(command)) break;
+                        if (!"RELEASE".equals(command) || held == null) throw new IllegalArgumentException(command);
+                        held.resume();
+                        held = null;
                     }
                 }
             }
