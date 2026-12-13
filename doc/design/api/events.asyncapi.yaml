@@ -4,8 +4,8 @@ info:
   version: 1.0.0
   description: |
     티켓 예매 POC의 Kafka 토픽과 메시지 계약이다.
-    회차 일정은 1~3단계에서 전달한다. 3단계에서는 Redis에 등록한 정원 반환 작업을 선택적으로 알린다.
-    3단계의 정상 결제 승인 결과는 payments의 HTTP 응답으로 받는다.
+    회차 일정은 모든 단계에서 전달한다. 3·4단계에서는 Redis에 등록한 정원 반환 작업을 선택적으로 알린다.
+    3·4단계의 정상 결제 승인 결과는 payments의 HTTP 응답으로 받는다.
     입장권 전량 취소 후 판매 복구는 같은 서버의 TicketsCancelled로 전달한다.
   x-architecture-document: ../05-architecture.md
 defaultContentType: application/json
@@ -32,7 +32,7 @@ channels:
         bindingVersion: '0.5.0'
   checkoutReleaseReady:
     address: checkout.release-ready.v1
-    description: 3단계 정원 반환 작업이 공유 Redis에 등록됐음을 알린다. 파티션 키는 entryId다.
+    description: 3·4단계 정원 반환 작업이 공유 Redis에 등록됐음을 알린다. 파티션 키는 entryId다.
     messages:
       checkoutReleaseReady:
         $ref: '#/components/messages/CheckoutReleaseReady'

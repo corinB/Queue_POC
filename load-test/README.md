@@ -1,6 +1,6 @@
 # 티켓 예매 부하 실험
 
-[실험 기준과 판정](../doc/design/06-load-test.md)에 따라 [1단계 기준](#1단계-기준-부하-실험), [2단계 대기열 비교](stage2/README.md), [3단계 K3s 확장 검증](#3단계-k3s-확장-검증)을 실행한다. 초기 3단계의 Windows·Nginx 구성과 진단 절차도 아래에 남겨 둔다.
+[실험 기준과 판정](../doc/design/06-load-test.md)에 따라 [1단계 기준](#1단계-기준-부하-실험), [2단계 대기열 비교](stage2/README.md), [3단계 K3s 확장 검증](#3단계-k3s-확장-검증), [Booking Pod 한 개 용량 비교](#booking-pod-한-개-용량-비교)의 조건과 결과를 확인한다. [1·2단계 주기적 환불 비교](periodic/README.md)와 초기 3단계의 Windows·Nginx 진단 절차도 제공한다.
 
 ## 1단계 기준 부하 실험
 
@@ -31,7 +31,7 @@ docker compose -f load-test/compose.yaml up -d --wait
 
 ## 3단계 캐시 미적용 스모크와 예행
 
-이 절은 초기 Windows·Nginx 구성이다. 클러스터 내부 Traefik 경로는 [3단계 K3s 확장 검증](#3단계-k3s-확장-검증)을 따른다.
+이 절은 초기 Windows·Nginx 구성이다. Linux의 한 컨테이너에 Nginx와 Booking 두 JVM을 배치한 실험은 [동일 컨테이너 진단](stage3/colocated/README.md)에, 클러스터 내부 Traefik 경로는 [3단계 K3s 확장 검증](#3단계-k3s-확장-검증)에 설명한다.
 
 `ticketing-load-stage3` 프로젝트의 새 볼륨을 사용한다. 기본 환경과 호스트 포트가 같으므로, 기본 프로젝트에서 실행 중인 서비스는 상태를 기록한 뒤 중지하고 3단계 실험을 마친 뒤 복원한다. `Build.ps1 -Stage3`는 `booking`을 포함한 실행 JAR 네 개를 `.work/stage3/build/`에 만든다.
 
@@ -116,6 +116,24 @@ kubectl --kubeconfig $target.Kubeconfig -n $target.Namespace get deployments,pod
 `load-test/.work/stage3/runs/<실행-ID>/`에서 `run.json`, `summary.json`, `audit.log`, `prometheus-ranges.json`, `settled.json`을 확인한다. 예행은 안정 구간 카운터와 `assessment.json`의 `valid`를 남긴다. 60분 실험은 사전 발급 정산 `prep-settled.json`, 드레인 시점의 Redis 스냅샷 `drain-35s.json`, 5분 단위 시계열 `prometheus-endurance-windows.json`도 남긴다. 60분 모드는 수용 기준 미달을 경고로 보고할 수 있으므로 종료 코드와 함께 `assessment.json`의 `passed` 및 `failures`를 확인한다.
 
 5,000명 예행은 짧은 부하에서 폴링 방식과 배치 조건을 비교한다. 10,000명 60분은 고정 4개·캐시 OFF·기존 k6 적응형 폴링에서 확장성과 반복 환불을 확인한다. 공통 D 60분 비교와 5,000→10,000명 전환 실험은 별도 계획이다. [부하 실험 명세](../doc/design/06-load-test.md)
+
+## Booking Pod 한 개 용량 비교
+
+2026년 12월 12일에 Redis로 대기 가입을 처리하는 3단계 MVC와 4단계 WebFlux를 차례로 측정했다. 같은 PC의 Docker VM에서 K3s를 CPU `0–5`, 별도 k6 컨테이너를 CPU `6–7`에 배정했다. Booking은 Ready Pod 1개·HPA 없음·초기/최대 힙 32/128 MiB·CPU 요청 100m로 맞췄다. 두 버전은 Flyway V6를 적용한 동일 예매 서버 이미지와 Redis 한 대를 공유했다.
+
+- 각 실행에 새 회차와 실행 ID를 사용했다. 부하 시작 전 Redis의 회차 등록·개설 확정 표식·초기 재고, Booking과 Prometheus 수집 대상의 준비 상태를 확인했다.
+- 대기자를 두 회차에 7:3으로 분배했다. 회차당 대기 한도 14,000명, 결제 정원 10명, 일반 구매 초당 3건, 대기자 250명당 VU 한 개를 적용했다. k6 적응형 폴링을 사용했고 캐시·서버 폴링 힌트·TCP 캡처는 끄고 측정했다.
+- 예행은 워밍업 30초, 안정 구간 120초, 드레인 35초다. 안정 구간의 폴링 발송률 95% 이상, 수신 HTTP 응답의 5xx 비율 1% 이하, 최초 결제 제출 324~396건과 드레인·정산 통과를 함께 확인했다. 실행 동안 같은 Booking Pod 하나가 Ready이고 EndpointSlice 대상에 남으며 재시작이 없어야 한다.
+- 5,000명부터 증량하고 미달 인원을 재실행했다. 미달이 반복된 지점 아래의 통과 경계를 500명 단위로 확인했다. Grafana는 실행 ID별 발송률·5xx·처리량·지연과 Booking 자원 지표를 관측하는 데 사용했다.
+
+| 구성 | 재현된 미달 아래 마지막 통과 | 두 차례 미달 | 더 높은 인원에서 판정이 갈린 실행 |
+| --- | ---: | ---: | --- |
+| 3단계 MVC | 18,500명 | 19,000명 | 20,000명 |
+| 4단계 WebFlux | 10,000명 | 10,500명 | 11,000명, 12,500명 |
+
+이 경계는 같은 PC에서 CPU를 나눠 측정한 짧은 예행에 해당한다. 4 Pod의 60분 실험 결과는 위 K3s 확장 검증에 기록했다. 상세 지연·처리량·자원 사용량과 경계의 관측 결과는 실측 표에서 확인한다. [Booking Pod 한 개 실측 비교](../doc/design/06-load-test.md#booking-pod-한-개-용량-비교)
+
+이 비교에서 사용한 CPU 배정·배포·k6 실행 제어 스크립트와 실행별 원자료는 실험 환경에 보관했다. 공개 [K3s 실행기](stage3/k3s/Invoke-Workload.ps1)는 클러스터 내부 k6 경로를 사용하며, 해당 경로의 예행 인원과 명령은 [워크로드 실행](#워크로드-실행)에 있다.
 
 ## Nginx 경유와 직접 호출 비교
 
