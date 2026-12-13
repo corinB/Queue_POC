@@ -31,6 +31,7 @@ local state, waiting, expiry = prefix .. ':admission', prefix .. ':waiting', pre
 local opensAt, closesAt = unpack(redis.call('HMGET', state, 'opensAt', 'closesAt'))
 opensAt, closesAt = tonumber(opensAt), tonumber(closesAt)
 if not opensAt or not closesAt then
+    if join and redis.call('EXISTS', state) == 0 then return result('NOT_FOUND') end
     local missing = result('UNAVAILABLE')
     if not batch then return missing end
     local outputs = {}
@@ -202,10 +203,19 @@ if join then
         clearOwner(owner, active)
     end
     if not open then return result('SCREENING_CLOSED') end
-    if redis.call('ZCARD', waiting) >= tonumber(redis.call('HGET', state, 'waitingLimit')) then
+    local waitingLimit, lastIssuedNumber = unpack(redis.call('HMGET', state, 'waitingLimit', 'lastIssuedNumber'))
+    waitingLimit, lastIssuedNumber = tonumber(waitingLimit), tonumber(lastIssuedNumber)
+    if not waitingLimit or waitingLimit < 1 or not lastIssuedNumber or lastIssuedNumber < 0 then
+        return result('UNAVAILABLE')
+    end
+    if redis.call('ZCARD', waiting) >= waitingLimit then
         return result('WAITING_LIMIT_REACHED')
     end
-    if ARGV[9] ~= '1' then return result('NEEDS_READINESS') end
+    local ticket = 'ticket:screening:' .. screening
+    local totalAtOpening = redis.call('GET', ticket .. ':booking-ready')
+    if not totalAtOpening then return result('UNAVAILABLE') end
+    local total, available, held = unpack(redis.call('HMGET', ticket .. ':stock', 'total', 'available', 'held'))
+    if total ~= totalAtOpening or not available or not held then return result('UNAVAILABLE') end
     local number = redis.call('HINCRBY', state, 'lastIssuedNumber', 1)
     redis.call('HSET', key, 'screeningId', screening, 'buyerId', buyer, 'token', token,
         'queueNumber', number, 'status', 'WAITING', 'lastRenewedAt', ARGV[5], 'expiresAt', ARGV[8])

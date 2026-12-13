@@ -47,9 +47,8 @@ public class RedisAdmissionStore implements AdmissionStore {
 
     @Override
     public Result join(String entryId, String token, String buyerId, String screeningId, String key,
-                       Instant now, Instant expiresAt, boolean ready) {
-        return result(command("JOIN", entryId, buyerId, token, now, screeningId, digest(key), millis(expiresAt),
-                ready ? "1" : "0"));
+                       Instant now, Instant expiresAt) {
+        return result(command("JOIN", entryId, buyerId, token, now, screeningId, digest(key), millis(expiresAt)));
     }
 
     @Override

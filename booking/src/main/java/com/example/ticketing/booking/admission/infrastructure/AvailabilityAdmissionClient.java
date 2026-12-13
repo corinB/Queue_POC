@@ -9,7 +9,6 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
-import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 
@@ -27,33 +26,6 @@ public class AvailabilityAdmissionClient implements AdmissionPreparationGateway 
         factory.setConnectTimeout(connectTimeout);
         factory.setReadTimeout(readTimeout);
         this.client = RestClient.builder().baseUrl(baseUrl).requestFactory(factory).build();
-    }
-
-    public boolean ready(String screeningId) {
-        try {
-            return readReadiness(screeningId);
-        } catch (ResourceAccessException firstFailure) {
-            try {
-                return readReadiness(screeningId);
-            } catch (RestClientException secondFailure) {
-                return false;
-            }
-        } catch (RestClientException failure) {
-            return false;
-        }
-    }
-
-    private boolean readReadiness(String screeningId) {
-        return Boolean.TRUE.equals(client.get()
-                .uri("/internal/v1/screenings/{screeningId}/readiness", screeningId)
-                .exchange((request, response) -> {
-                    if (response.getStatusCode().value() != 200) {
-                        return false;
-                    }
-                    Readiness result = response.bodyTo(Readiness.class);
-                    return result != null && screeningId.equals(result.screeningId())
-                            && "READY".equals(result.status());
-                }));
     }
 
     public Observation lookup(Work work) {
@@ -109,9 +81,6 @@ public class AvailabilityAdmissionClient implements AdmissionPreparationGateway 
         } catch (RestClientException failure) {
             return new Observation(0, null);
         }
-    }
-
-    private record Readiness(String screeningId, String status) {
     }
 
     private record PreparationInput(String screeningId, String buyerId) {

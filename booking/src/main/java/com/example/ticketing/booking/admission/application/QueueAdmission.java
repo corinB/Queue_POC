@@ -13,16 +13,14 @@ import org.springframework.stereotype.Service;
 @Service
 public class QueueAdmission {
     private final AdmissionStore store;
-    private final AdmissionPreparationGateway availability;
     private final AdmissionRecovery recovery;
     private final Clock clock;
     private final Duration requestTolerance;
     private final AdmissionEntryWindow<Candidate, Result> entryWindow = new AdmissionEntryWindow<>();
 
-    public QueueAdmission(AdmissionStore store, AdmissionPreparationGateway availability, AdmissionRecovery recovery,
+    public QueueAdmission(AdmissionStore store, AdmissionRecovery recovery,
                           Clock clock, @Value("${ticketing.admission.request-tolerance:5s}") Duration requestTolerance) {
         this.store = store;
-        this.availability = availability;
         this.recovery = recovery;
         this.clock = clock;
         this.requestTolerance = requestTolerance;
@@ -32,18 +30,7 @@ public class QueueAdmission {
         String entryId = UUID.randomUUID().toString();
         String token = UUID.randomUUID().toString();
         Instant now = clock.instant();
-        Result known = store.join(entryId, token, buyerId, screeningId, key, now,
-                QueueExpiry.startingAt(now).value(), false);
-        if (!"NEEDS_READINESS".equals(known.code())) {
-            return known;
-        }
-        boolean ready = availability.ready(screeningId);
-        now = clock.instant();
-        Result finalAttempt = store.join(entryId, token, buyerId, screeningId, key, now,
-                QueueExpiry.startingAt(now).value(), ready);
-        return "NEEDS_READINESS".equals(finalAttempt.code())
-                ? new Result("UNAVAILABLE", null, null, false)
-                : finalAttempt;
+        return store.join(entryId, token, buyerId, screeningId, key, now, QueueExpiry.startingAt(now).value());
     }
 
     public Result get(String entryId, String buyerId, String token) {

@@ -4,7 +4,6 @@ import java.time.Instant;
 import com.example.ticketing.booking.admission.application.AdmissionStore.Work;
 
 public interface AdmissionPreparationGateway {
-    boolean ready(String screeningId);
     Observation lookup(Work work);
     Observation prepare(Work work);
     Observation confirm(Work work);

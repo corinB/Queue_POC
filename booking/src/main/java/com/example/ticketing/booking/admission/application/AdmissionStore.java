@@ -27,7 +27,7 @@ public interface AdmissionStore {
     String register(Schedule schedule);
 
     Result join(String entryId, String token, String buyerId, String screeningId, String key, Instant now,
-                Instant expiresAt, boolean ready);
+                Instant expiresAt);
 
     Result get(String entryId, String buyerId, String token, Instant now);
 
